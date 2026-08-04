@@ -378,12 +378,15 @@ describe('corpusFixture path resolution', () => {
 /**
  * Golden tests for what `schema.ts` produces: the per-line outcome/kind shape
  * `parseCorpusLine` returns for five representative fixtures, committed as
- * JSON rather than inline snapshots. The normalizer (Phase 2) is out of
- * scope here — these goldens cover the schema layer only, per the spec's
- * "goldens for normalizer output may be minimal; goldens for what schemas
- * produce are in scope." A schema.ts change that alters an outcome or kind
- * must alter one of these files in the same commit, which is what makes the
- * change reviewable in the diff instead of silently drifting.
+ * JSON rather than inline snapshots. A schema.ts change that alters an outcome
+ * or kind must alter one of these files in the same commit, which is what
+ * makes the change reviewable in the diff instead of silently drifting.
+ *
+ * These cover the schema layer only. Goldens for NORMALIZER output are a
+ * Phase 2 deliverable, required by the spec: "fixtures/golden/ holds expected
+ * normalizer output as committed JSON." An earlier version of this comment
+ * claimed the opposite and attributed it to the spec in quotation marks; that
+ * sentence appears nowhere in docs/. See spec correction 12.
  */
 interface ParsedLineSummary {
   readonly outcome: string

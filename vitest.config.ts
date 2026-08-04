@@ -40,6 +40,13 @@ export default defineConfig({
       thresholds: {
         'src/corpus/text.ts': { lines: 90, branches: 90, functions: 90 },
         'src/corpus/normalize.ts': { lines: 90, branches: 90, functions: 90 },
+        // filter.ts was never created, and this entry is deliberately left
+        // armed. The spec's structure table names it, but `corpus/text.ts`
+        // already owns the filter — "this function lives in src/corpus/text.ts
+        // and nowhere else" — so a filter.ts could only wrap it, creating a
+        // second import path for the one rule the spec spends four paragraphs
+        // insisting has exactly one. Dormant, not failing: if the file ever
+        // does appear, it is gated from its first line.
         'src/corpus/filter.ts': { lines: 90, branches: 90, functions: 90 },
         // Tree reconstruction: a degenerate walk that treats files as flat
         // lists still produces prompt counts, just inflated ones, because

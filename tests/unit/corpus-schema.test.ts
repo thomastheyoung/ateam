@@ -13,8 +13,9 @@ import {
  *
  *  - unknown-type tolerance (ADR-0003): a type never seen before is ordinary
  *    content, not a rejection.
- *  - only the four uuid-bearing types are ever tree nodes; the other
- *    thirteen are session annotations.
+ *  - only the four uuid-bearing types are ever tree nodes; every other type
+ *    is a session annotation. Four is the stable fact; the length of the
+ *    other list is not, and has grown twice.
  *  - JSON-parse failure and schema rejection are distinguishable outcomes,
  *    because they have different causes and different fixes.
  */
@@ -169,7 +170,7 @@ describe('the four uuid-bearing types', () => {
   })
 })
 
-describe('the thirteen no-uuid session-annotation types', () => {
+describe('the no-uuid session-annotation types', () => {
   it('parses last-prompt, reading only leafUuid, for both observed shapes', () => {
     const shapeA = parseCorpusLine({
       type: 'last-prompt',
@@ -201,7 +202,7 @@ describe('the thirteen no-uuid session-annotation types', () => {
     }
   })
 
-  it('parses every one of ADR-0003s twelve remaining no-uuid types', () => {
+  it('parses every remaining no-uuid type', () => {
     const types = [
       'ai-title',
       'mode',
@@ -214,6 +215,8 @@ describe('the thirteen no-uuid session-annotation types', () => {
       'worktree-state',
       'bridge-session',
       'frame-link',
+      'started',
+      'result',
     ]
     for (const type of types) {
       const line = parseCorpusLine({ type, sessionId: 's1' })
@@ -222,29 +225,55 @@ describe('the thirteen no-uuid session-annotation types', () => {
     }
   })
 
-  it('names all seventeen ADR-0003 types as known', () => {
-    expect(KNOWN_RECORD_TYPES.size).toBe(17)
-    for (const type of [
-      'user',
-      'assistant',
-      'attachment',
-      'system',
-      'last-prompt',
-      'ai-title',
-      'mode',
-      'permission-mode',
-      'queue-operation',
-      'file-history-snapshot',
-      'agent-name',
-      'pr-link',
-      'file-history-delta',
-      'relocated',
-      'worktree-state',
-      'bridge-session',
-      'frame-link',
-    ]) {
-      expect(KNOWN_RECORD_TYPES.has(type)).toBe(true)
-    }
+  // The shapes measured over the full corpus, not the minimal `{type}` the
+  // loop above uses. `annotationSchema` reads only the literal tag and
+  // `looseObject` passes the rest through, so these must classify as ordinary
+  // annotations rather than falling to `unknown-type` — which is the whole
+  // point of modelling them: 1,653 records per scan that are NOT news.
+  it('classifies started and result at their measured full shapes', () => {
+    const started = parseCorpusLine({ type: 'started', agentId: 'a1', key: 'k1' })
+    ok(started)
+    expect(started.parsed.kind).toBe('no-uuid')
+    expect(started.recordType).toBe('started')
+
+    const result = parseCorpusLine({ type: 'result', agentId: 'a1', key: 'k1', result: 'done' })
+    ok(result)
+    expect(result.parsed.kind).toBe('no-uuid')
+    expect(result.recordType).toBe('result')
+  })
+
+  // Asserted as an exact set rather than a membership loop plus a `.size`
+  // count. The count is what went stale: it said 17 until the 2026-08-04
+  // full-corpus pass found `started` and `result`, and a bare numeral beside a
+  // list is a second place to update that nothing forces you to notice. Set
+  // equality catches additions, removals, and typo'd literals in one
+  // assertion, from a list that IS the expectation — so a real change fails
+  // here loudly and a stale one cannot happen at all.
+  it('knows exactly the record types ADR-0003 and its addendum measured', () => {
+    expect([...KNOWN_RECORD_TYPES].sort()).toEqual(
+      [
+        'user',
+        'assistant',
+        'attachment',
+        'system',
+        'last-prompt',
+        'ai-title',
+        'mode',
+        'permission-mode',
+        'queue-operation',
+        'file-history-snapshot',
+        'agent-name',
+        'pr-link',
+        'file-history-delta',
+        'relocated',
+        'worktree-state',
+        'bridge-session',
+        'frame-link',
+        // ADR-0003 addendum, 2026-08-04 — absent from the 150-file sample.
+        'started',
+        'result',
+      ].sort(),
+    )
   })
 })
 

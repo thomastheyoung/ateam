@@ -85,10 +85,16 @@ describe('computeFeedbackRateBand — criterion 4 pre-commitment', () => {
     expect(band.sigma).toBeCloseTo(expectedSigma, 10)
     expect(band.lower).toBeCloseTo(0.166 - 3 * expectedSigma, 10)
     expect(band.upper).toBeCloseTo(0.166 + 3 * expectedSigma, 10)
-    // The spec's own parenthetical, "approximately ±2.6% at p ≈ 0.166", matches
-    // sigma itself (0.0263), not the 3-sigma band half-width (0.0789) stated in
-    // the same sentence. sigma is asserted directly here rather than folding
-    // that ambiguity into the band-width assertion above.
+    // RESOLVED (spec correction 10, ateam-cim.4). The spec's parenthetical
+    // once read "approximately ±2.6% at p ≈ 0.166", which is sigma itself
+    // (0.0263) rather than the 3-sigma half-width (0.0789) its own sentence
+    // stated — two mutually exclusive bands in one clause. Settled in favour
+    // of 3 sigma, which is what this module already computed; the spec now
+    // says ±7.9% and shows sigma separately.
+    //
+    // Both are still asserted. Keeping sigma pinned alongside the band is what
+    // would catch a future edit that changes the multiplier while leaving the
+    // formula intact, which is the shape the original ambiguity had.
     expect(band.sigma).toBeCloseTo(0.026, 2)
   })
 

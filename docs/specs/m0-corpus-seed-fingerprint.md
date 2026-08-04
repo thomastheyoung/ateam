@@ -284,11 +284,13 @@ The selection rule, stated so five agents do not each invent one:
 
 Two `last-prompt` shapes exist — `{leafUuid, sessionId, type}` and `{lastPrompt, leafUuid, sessionId, type}`. Both are valid; only `leafUuid` is read.
 
-### Seventeen record types, and thirteen carry no `uuid`
+### Most record types carry no `uuid`
 
-Measured 2026-08-03 over a 150-file sample. Full table in `docs/adr/0003-record-identity.md`.
+Measured 2026-08-03 over a 150-file sample, extended 2026-08-04 by a full-corpus pass. Full table and addendum in `docs/adr/0003-record-identity.md`.
 
-Only **four** types carry a `uuid` field: `user`, `assistant`, `attachment`, `system`. The other thirteen — `last-prompt`, `ai-title`, `mode`, `permission-mode`, `queue-operation`, `file-history-snapshot`, `agent-name`, `pr-link`, `file-history-delta`, `relocated`, `worktree-state`, `bridge-session`, `frame-link` — have none. They are session-level annotations, not conversation nodes, and have no place in a parent/child tree.
+Only **four** types carry a `uuid` field: `user`, `assistant`, `attachment`, `system`. Every other type — `last-prompt`, `ai-title`, `mode`, `permission-mode`, `queue-operation`, `file-history-snapshot`, `agent-name`, `pr-link`, `file-history-delta`, `relocated`, `worktree-state`, `bridge-session`, `frame-link`, `started`, `result` — has none. They are session-level annotations, not conversation nodes, and have no place in a parent/child tree.
+
+The heading no longer states a count. It said "Seventeen record types, and thirteen carry no `uuid`" until the full-corpus pass found two more, which is the second time a numeral in this section went stale — see corrections 6 and 11. The four uuid-bearing types are the stable fact; the length of the other list is not.
 
 Consequence for the schema: `records.uuid` is a primary key, and only uuid-bearing records are inserted. The rest are counted per type and never inserted. `last-prompt` is still read for its `leafUuid`, as a session attribute.
 
@@ -432,7 +434,7 @@ Specific and testable. M0 is done when all seven hold.
    The procedure, pre-committed:
 
    1. Before hand-labeling, run the machine pass over the **current** corpus with the parameters recorded in `data/labels/machine-run.json` (n, seed, model, prompt hash). Its observed feedback rate is the prior _p_.
-   2. `label report` flags an observed hand-labeled rate outside _p_ ± 3σ, where σ = √(_p_(1−*p*)/200) — approximately ±2.6% at p ≈ 0.166.
+   2. `label report` flags an observed hand-labeled rate outside _p_ ± 3σ, where σ = √(_p_(1−*p*)/200) — a band of roughly ±7.9% at p ≈ 0.166, where σ ≈ 2.6%.
    3. The band is computed and written to disk **before** the first hand label is entered, and its value is committed. A flag means the filter or the sample is wrong, and is investigated before M0 closes.
 
    Step 3 is what makes this a pre-commitment rather than a post-hoc rationalisation, and it satisfies the standing rule in `docs/protocols/report-scoring.md`: the threshold exists in a commit that predates the measurement it gates.
@@ -468,6 +470,14 @@ Measured on 2026-08-03; recorded so the source docs can be updated rather than q
 8. **This spec's own reference implementation of `humanPromptText` trimmed array content but not string content.** The prose beside it said "trim" without qualification, so the code and the paragraph describing it disagreed. The consequence is narrow and severe: identical human input reaching the corpus in the two different content shapes would hash differently, and `labels.prompt_sha256` would fail for reasons no one could trace back to a whitespace rule. Corrected above to trim both. This is a change to the human-prompt filter definition — the "Ask first" list names that explicitly — so it is recorded here rather than absorbed into an implementation.
 
 9. **`schema.sql` and `migrations/` were listed as separate artifacts.** They are one: `src/store/migrations/0001_init.sql` is the canonical schema, and the duplicate is gone. Two files with identical content and nothing enforcing their agreement is drift with extra steps, and it goes wrong at migration 0002 when someone updates one of them. Note also that `tsc --build` copies no `.sql`, so `pnpm build` runs `scripts/copy-assets.mjs` — without it the binary `package.json` points at cannot read its own schema, and no gate notices, because CI builds the binary but never runs it.
+
+10. **Criterion 4's band named two mutually exclusive values.** It stated the rule as _p_ ± 3σ and then glossed it as "approximately ±2.6%", but σ = √(0.166 × 0.834 / 200) = 2.63%, so ±2.6% is **one** sigma and 3σ is ±7.9%. A pre-committed band that states two numbers is not a pre-commitment: whoever picked the reading after H1 ran would be picking the verdict, which is exactly the renegotiation the standing rule exists to make visible. Resolved in favour of 3σ, for three reasons. The rule is normative prose and the parenthetical is an illustration labelled "approximately"; a 1σ band flags roughly a third of _correct_ outcomes, which would train the reader to explain away a flag — the failure criterion 4 names in its own opening paragraph; and `computeFeedbackRateBand` in `src/label/agreement.ts` already computes `p ± 3σ`, so this makes the spec describe the code rather than requiring the code to change. Corrected above. Recorded here rather than absorbed silently because it is a gate threshold, and this correction predates the measurement it gates (H1, `ateam-59k`).
+
+11. **`started` and `result` were missing from the seventeen measured record types.** ADR-0003's census ran over a 150-file sample; a full-corpus pass on 2026-08-04 (2,580 files, 334,564 records) found two further uuid-less annotation types — `started` (926 records) and `result` (727). Both are now modelled. Left unmodelled they would have sat permanently in `unknownTypeCounts`, which is the same map a genuinely new Claude Code type would appear in, burying the signal that map exists to produce under a ~1,653:1 noise ratio. See the ADR-0003 addendum. The lesson is the one correction 6 already drew, at a larger sample size: this list decays, and a spec that names a count in a heading goes stale with it.
+
+12. **A test cited this spec for a sentence this spec does not contain.** A docblock in `tests/integration/fixtures.test.ts` quoted, in quotation marks and attributed here, "goldens for normalizer output may be minimal; goldens for what schemas produce are in scope" — granting permission to skip a Phase 2 deliverable that the golden-tests paragraph above explicitly requires. The string exists nowhere in `docs/`. Deleted, with every assertion in that file kept. Recorded because of the shape of the failure rather than its size: an agent reading top-down finds documented permission, sourced to the governing document, and has no reason to go and check. A citation is worth exactly what its provenance is, and quoting a spec is the one thing a reader will not independently verify.
+
+13. **ADR-0003's `iterations` trigger condition had already fired, unnoticed.** The ADR made "length ≥ 2" the event that forces token accounting to be re-answered, on the strength of a sample in which it never occurred; the full corpus contains 21 such records. The re-answer confirms the original decision — top-level `usage` is authoritative and disagrees with the iteration sums by up to 2× — so nothing downstream changes. What the episode changes is the standard for tripwires: one that nobody re-measures is a comment. See the ADR-0003 addendum.
 
 ## Open questions
 

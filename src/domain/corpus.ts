@@ -112,6 +112,39 @@ export interface CorpusFile {
  * instead consume anomalies from the stream. That is what makes `corpus stats`
  * able to report them, and what keeps one corrupt line in 1.2GB from halting
  * a scan.
+ *
+ * CARDINALITY IS PART OF THE CONTRACT, because `anomalies` is a real table and
+ * the kinds differ in how often they can fire:
+ *
+ *  - `unknown-record-type` — once per (file, type), NEVER per record. The
+ *    corpus holds ~1,653 records of types added between Claude Code versions,
+ *    and one row each would swamp a table whose purpose is RANKING rejection
+ *    reasons. Per-(file, type) keeps the file attribution that answers "which
+ *    file introduced this?", which `unknownTypeCounts` cannot — it has no file
+ *    dimension. A known-but-uuid-less type emits nothing at all: those are
+ *    documented ordinary content (ADR-0003), and a kind that also fires for
+ *    `queue-operation` means nothing.
+ *  - `cycle` — once per CYCLE, not once per record in it. A cycle is a
+ *    property of a set, and "once per participating record" would make the
+ *    count depend on which node the detector happened to enter from: for
+ *    A->B->C->A, three anomalies for one defect, or one, depending on whether
+ *    "offending" means every member or only the edge that closed the loop.
+ *    An anomaly count that varies with traversal order is not reproducible,
+ *    and criterion 3 requires scanning twice to agree. One anomaly, keyed on
+ *    the lowest-sorting member uuid so the choice is data-determined rather
+ *    than order-determined, with the remaining members listed in `detail`.
+ *  - `orphan-record` — once per record. Genuinely per-record: each names a
+ *    distinct dangling `parentUuid` that a reader has to go and look at.
+ *  - `duplicate-uuid` — once per duplicate occurrence AFTER the first. The
+ *    first sighting is the record that gets kept, so it is not the offender;
+ *    a uuid appearing three times yields two anomalies, not three.
+ *  - `missing-leaf`, `multiple-session-ids` — once per file. Both are
+ *    properties of the session, not of a record.
+ *
+ * Note the deliberate asymmetry with `unknownTypeCounts`, which merges
+ * unrecognised and known-but-uuid-less types into one map. The tally answers
+ * "what is in this corpus"; the anomaly answers "what is new". Merging the
+ * second into the first would lose the distinction that makes it actionable.
  */
 export type AnomalyKind =
   | 'corrupt-line'

@@ -143,21 +143,38 @@ const LastPromptRecord = z.looseObject({
 export type LastPromptRecord = z.infer<typeof LastPromptRecord>
 
 // ---------------------------------------------------------------------------
-// The remaining twelve no-uuid session-annotation types (ADR-0003's table)
+// The remaining no-uuid session-annotation types (ADR-0003's table + addendum)
 // ---------------------------------------------------------------------------
 
 /**
  * Session-level annotations carry no `uuid` and have no place in the
- * conversation tree — ADR-0003. All twelve share the same minimal shape as
- * far as this module cares: a literal `type` tag, everything else passed
- * through by `looseObject`. Modeling twelve near-identical schemas by hand
- * would be twelve places to keep the field lists in sync with a corpus this
- * module explicitly does not read fields from; a shared factory keeps the
- * one thing that varies — the literal — as the only per-type code.
+ * conversation tree — ADR-0003. They share the same minimal shape as far as
+ * this module cares: a literal `type` tag, everything else passed through by
+ * `looseObject`. Modeling each by hand would be one more place to keep a field
+ * list in sync with a corpus this module explicitly does not read fields from;
+ * a shared factory keeps the one thing that varies — the literal — as the only
+ * per-type code.
+ *
+ * Deliberately uncounted, here and below: a list whose whole thesis is that it
+ * decays should not carry a numeral that decays with it.
  */
 function annotationSchema<T extends string>(type: T) {
   return z.looseObject({ type: z.literal(type) })
 }
+
+/**
+ * `started` and `result` were added by the 2026-08-04 full-corpus pass, having
+ * been absent from ADR-0003's 150-file sample. Both are uuid-less agent
+ * annotations — `{agentId, key, type}` and `{agentId, key, result, type}`,
+ * exhaustively — so `annotationSchema` accepts them with no special case.
+ *
+ * Modeling them was a choice, not a fix: unknown-type tolerance already
+ * "worked", parsing them as `ok`/`unknown-type` and tallying them. But
+ * `unknownTypeCounts` is the one place a genuinely new Claude Code type
+ * announces itself, and 1,653 records per scan of types measured across the
+ * entire corpus would bury that signal at roughly 1,653:1. Tolerance is for
+ * surprises. A type present 1,653 times is not a surprise; it is a gap.
+ */
 
 const NO_UUID_TYPES = [
   'ai-title',
@@ -172,6 +189,9 @@ const NO_UUID_TYPES = [
   'worktree-state',
   'bridge-session',
   'frame-link',
+  // ADR-0003 addendum, 2026-08-04. See the note above.
+  'started',
+  'result',
 ] as const
 
 export type NoUuidRecordType = (typeof NO_UUID_TYPES)[number]
@@ -189,7 +209,12 @@ const NoUuidRecordSchemas = NO_UUID_TYPES.reduce<Record<NoUuidRecordType, z.ZodT
   {} as Record<NoUuidRecordType, z.ZodType>,
 )
 
-/** All seventeen types measured by ADR-0003, uuid-bearing and not. */
+/**
+ * Every record type ADR-0003 measured, uuid-bearing and not, plus the two its
+ * 150-file sample missed (ADR-0003 addendum, 2026-08-04).
+ *
+ * No count is stated on purpose — see the note above `annotationSchema`.
+ */
 export const KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
   'user',
   'assistant',
