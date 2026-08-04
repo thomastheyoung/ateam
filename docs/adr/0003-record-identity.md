@@ -12,29 +12,29 @@ The spec also mentions a nested `iterations` array inside assistant `usage` with
 
 ### There are 17 record types, not 10
 
-| Type | Count in sample | Has `uuid`? |
-|---|---:|---|
-| `attachment` | 13,767 | yes |
-| `assistant` | 11,733 | yes |
-| `user` | 6,916 | yes |
-| `last-prompt` | 2,137 | **no** |
-| `ai-title` | 1,931 | **no** |
-| `mode` | 1,750 | **no** |
-| `permission-mode` | 1,744 | **no** |
-| `system` | 917 | yes |
-| `queue-operation` | 914 | **no** |
-| `file-history-snapshot` | 394 | **no** |
-| `agent-name` | 373 | **no** |
-| `pr-link` | 230 | **no** |
-| `file-history-delta` | 217 | **no** |
-| `relocated` | 75 | **no** |
-| `worktree-state` | 75 | **no** |
-| `bridge-session` | 25 | **no** |
-| `frame-link` | 5 | **no** |
+| Type                    | Count in sample | Has `uuid`? |
+| ----------------------- | --------------: | ----------- |
+| `attachment`            |          13,767 | yes         |
+| `assistant`             |          11,733 | yes         |
+| `user`                  |           6,916 | yes         |
+| `last-prompt`           |           2,137 | **no**      |
+| `ai-title`              |           1,931 | **no**      |
+| `mode`                  |           1,750 | **no**      |
+| `permission-mode`       |           1,744 | **no**      |
+| `system`                |             917 | yes         |
+| `queue-operation`       |             914 | **no**      |
+| `file-history-snapshot` |             394 | **no**      |
+| `agent-name`            |             373 | **no**      |
+| `pr-link`               |             230 | **no**      |
+| `file-history-delta`    |             217 | **no**      |
+| `relocated`             |              75 | **no**      |
+| `worktree-state`        |              75 | **no**      |
+| `bridge-session`        |              25 | **no**      |
+| `frame-link`            |               5 | **no**      |
 
 Seven types are absent from the spec's list entirely: `queue-operation`, `agent-name`, `pr-link`, `relocated`, `worktree-state`, `bridge-session`, `frame-link`.
 
-**Thirteen of the seventeen carry no `uuid` field at all.** Only `user`, `assistant`, `attachment`, and `system` do. They are a minority of record *types* but a majority of record *instances* (~33,300 of ~41,300 in the sample).
+**Thirteen of the seventeen carry no `uuid` field at all.** Only `user`, `assistant`, `attachment`, and `system` do. They are a minority of record _types_ but a majority of record _instances_ (~33,300 of ~41,300 in the sample).
 
 ### `iterations` is redundant with top-level `usage`
 
@@ -46,7 +46,7 @@ Of 19,390 assistant records sampled: 19,375 carry `iterations` with **length exa
 
 `records.uuid` is the primary key of the tree-skeleton table, and only records that actually carry a `uuid` are inserted into it. Records without one are **counted per type** in the session's `unknownTypeCounts` and never inserted. They are not errors; they are ordinary corpus content that carries no node identity.
 
-This falls out of what the types *are*: `last-prompt`, `mode`, `ai-title`, and friends are session-level annotations, not conversation nodes. They have no place in a parent/child tree. `last-prompt` is still read — for its `leafUuid` — but as a session attribute, not a node.
+This falls out of what the types _are_: `last-prompt`, `mode`, `ai-title`, and friends are session-level annotations, not conversation nodes. They have no place in a parent/child tree. `last-prompt` is still read — for its `leafUuid` — but as a session attribute, not a node.
 
 ### Unknown-type tolerance is a day-one requirement
 

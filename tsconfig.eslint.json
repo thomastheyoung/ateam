@@ -1,0 +1,14 @@
+// Type-aware linting needs every TypeScript file in the repo, but the build
+// config must contain only shippable source — adding tests/ there would compile
+// them into dist/. So the linter gets its own wider program.
+//
+// This file is never built (`noEmit`); `pnpm build` and `pnpm typecheck` both
+// use tsconfig.json.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "*.config.ts"]
+}

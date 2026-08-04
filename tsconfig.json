@@ -1,0 +1,49 @@
+{
+  "compilerOptions": {
+    // `strict` is the default in TypeScript 7; stated for intent, not necessity.
+    "strict": true,
+
+    // Node 24, ESM. `moduleResolution: node10`, `baseUrl` and `target: es5`
+    // are HARD ERRORS in TS 7 — do not reintroduce them from an older template.
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2024",
+    "lib": ["es2024"],
+    "types": ["node"], // TS 7 defaults to []; we need node globals
+
+    // Beyond-strict. None of these are implied by `strict`.
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    // Deliberately NOT set: noPropertyAccessFromIndexSignature. It is noisy
+    // against loosely-typed JSON, which is most of what the corpus reader touches.
+
+    // Module hygiene. `erasableSyntaxOnly` bans `enum` and `namespace`, keeping
+    // the source runnable under Node's native type stripping.
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "erasableSyntaxOnly": true,
+
+    // REPO-WIDE CONVENTION: relative imports are written with a `.ts`
+    // extension, and tsc rewrites them to `.js` on emit.
+    //
+    // This resolves a genuine conflict. `moduleResolution: nodenext` wants
+    // `./a.js` in source for the emitted build, but Node's native type
+    // stripping cannot map `./a.js` back to `./a.ts`, so `pnpm ateam` breaks
+    // on the first cross-file import. Writing `./a.ts` satisfies both: verified
+    // that `node --experimental-strip-types` runs it and `tsc` emits `./a.js`.
+    "rewriteRelativeImportExtensions": true,
+
+    "rootDir": "./src", // TS 7 defaults to "./" — set explicitly
+    "outDir": "./dist",
+    "sourceMap": true,
+    "declaration": false, // a CLI, not a library
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

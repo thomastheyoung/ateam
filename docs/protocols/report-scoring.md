@@ -18,7 +18,7 @@ Structural defenses in the claim schema handle the first. This protocol handles 
 ## Definitions (pre-committed)
 
 | Verdict | Means |
-|---|---|
+| --- | --- |
 | **True** | The author affirms the statement **and** would expect the cited evidence to support it. |
 | **False** | The author denies the statement, or the evidence does not in fact support it. |
 | **Unfalsifiable** | No imaginable observation of the corpus could settle the question either way. |
@@ -45,7 +45,7 @@ Style categories render as **measured proxies only** — median prompt length, i
 
 `report first-run --blind` renders statements and quantities with **evidence withheld**. Score every claim cold.
 
-This separates two questions that are easy to conflate: *do I recognise this as true about myself* (the product moment) and *does the evidence actually support it* (extraction correctness). A horoscope passes precisely when the two are answered together.
+This separates two questions that are easy to conflate: _do I recognise this as true about myself_ (the product moment) and _does the evidence actually support it_ (extraction correctness). A horoscope passes precisely when the two are answered together.
 
 ### 2. Open pass
 
@@ -53,14 +53,14 @@ Open the full report. Adjudicate disputed claims against their evidence. A claim
 
 ### 3. Decoy check
 
-The renderer injects **4–6 machine-perturbed decoys** — real claims, altered — excluded from the 70/15 arithmetic and scored alongside everything else. This is the only check in the protocol that tests the *reader* rather than the extractor. Without it, criterion 6 is a self-administered exam with the answers in the room.
+The renderer injects **4–6 machine-perturbed decoys** — real claims, altered — excluded from the 70/15 arithmetic and scored alongside everything else. This is the only check in the protocol that tests the _reader_ rather than the extractor. Without it, criterion 6 is a self-administered exam with the answers in the room.
 
 **Which decoy goes in which pass is the part that has to be right.** An earlier draft put all decoys in the blind pass, which is unsound: a count-decoy in the blind pass shows a number with no evidence, and rejecting "27 of 963" in favour of the unseen true "54 of 963" would require recalling a statistic about three weeks of your own history that the protocol has deliberately withheld. That check punishes the reader for an impossible task, so it fires constantly and the void rule below becomes noise.
 
 | Decoy type | Pass | Why it belongs there |
-|---|---|---|
+| --- | --- | --- |
 | **Polarity inverted** — "you prefer X" where the corpus says not-X | **Blind** | You have direct introspective access to your own preferences. No evidence needed to reject it. |
-| **Count halved** | **Open** | The evidence refs carry the real count. Accepting a halved count *with contradicting evidence visible* is unambiguous non-checking. |
+| **Count halved** | **Open** | The evidence refs carry the real count. Accepting a halved count _with contradicting evidence visible_ is unambiguous non-checking. |
 | **Project set swapped** | **Open** | Same reasoning — the refs name the projects. |
 
 > **If a count-decoy or project-decoy is marked "true" in the open pass, `report score` exits non-zero and refuses to print a gate verdict at all.**
@@ -69,7 +69,7 @@ Not "reports it separately". Not "flags it for consideration". The tally is **no
 
 Recovery: re-score after a break, or hand the report to a second reader. If a second reader is ever available, that is the preferred path for H3 — it is strictly stronger than any self-check.
 
-**On "sealed".** The manifest is written to `data/` under a filename derived from a seed the renderer prints only *after* `report score` runs. This is a speed bump, not a commitment scheme: the author owns the machine, the code, and the seed, and could defeat it trivially. It is worth having because the failure mode being defended against is inattention, not fraud — but it should not be described as a guarantee it cannot provide.
+**On "sealed".** The manifest is written to `data/` under a filename derived from a seed the renderer prints only _after_ `report score` runs. This is a speed bump, not a commitment scheme: the author owns the machine, the code, and the seed, and could defeat it trivially. It is worth having because the failure mode being defended against is inattention, not fraud — but it should not be described as a guarantee it cannot provide.
 
 ### 4. Tally
 
@@ -82,7 +82,7 @@ The ordering is the enforcement. A tool that prints "gate passed (note: 2 decoys
 Triage every failed claim into exactly one bucket, then act:
 
 | Bucket | Symptom | Action |
-|---|---|---|
+| --- | --- | --- |
 | **(a) Extraction bug** | Count wrong, evidence dangling, excerpt mismatched | Fix the extractor, re-run. The claim was never the problem. |
 | **(b) Overgeneralisation** | Evidence resolves and is real, but the claim says more than the evidence supports | Tighten the extractor's prompt or threshold. Re-run. |
 | **(c) Structurally unfalsifiable** | The category cannot produce claims with an honest `falsifiedBy` | Drop the category from the default report and write an ADR saying why. |

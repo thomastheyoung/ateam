@@ -1,0 +1,15 @@
+dist/
+coverage/
+node_modules/
+data/
+pnpm-lock.yaml
+
+# Fixtures are byte-exact by design — they encode edge cases like a missing
+# trailing newline and CRLF line endings that a formatter would "fix".
+fixtures/
+
+# Managed by `bd`; reformatting them creates diff noise on every bd upgrade.
+.beads/
+AGENTS.md
+CLAUDE.md
+.claude/

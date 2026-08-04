@@ -24,14 +24,14 @@ Build the foundation layer that every later milestone depends on: a reader over 
 
 No agents. No orchestration. No UI beyond terminal output and a written report. No policy detection, consolidation, or compilation — that is Track A, gated on M0's labeled set existing. No Tauri shell — that is B1.
 
-Build order follows the idea doc's M1 gate (loop before shell), not the intent doc's day-one promotion of Track B. The intent doc's precedence rule governs *what the product is for*, not what gets built in which week; interface quality remains a headline criterion for what eventually ships.
+Build order follows the idea doc's M1 gate (loop before shell), not the intent doc's day-one promotion of Track B. The intent doc's precedence rule governs _what the product is for_, not what gets built in which week; interface quality remains a headline criterion for what eventually ships.
 
 ## Tech stack
 
 Versions verified against the npm registry and the local machine on 2026-08-03. See `docs/adr/0001-toolchain.md` for the full rationale and the typescript-eslint fallback ladder.
 
 | Concern | Choice | Rationale |
-|---|---|---|
+| --- | --- | --- |
 | Language | TypeScript **7.0.2**, strict | Go-native rewrite, stable since July 2026. `strict` is now the default; `moduleResolution: node10`, `baseUrl`, and `target: es5` are **hard errors** |
 | Runtime | Node **24.19.0** | Current LTS line; where `node:sqlite` reached RC |
 | Package manager | pnpm 10.x | Global preference |
@@ -45,9 +45,9 @@ Versions verified against the npm registry and the local machine on 2026-08-03. 
 
 **Dependencies are additions, so they are listed here explicitly:** `better-sqlite3`, `@anthropic-ai/sdk`, `zod`, `vitest`, `fast-check`, `typescript`, `eslint`, `prettier`. Nothing else without asking.
 
-**TypeScript 7.0 ships no programmatic API** (it arrives in 7.1), and `typescript-eslint@8.66` declares a peer of `typescript: >=4.8.4 <6.1.0`. Type-aware linting therefore requires the `@typescript/typescript6` compat package running side-by-side, and may not be available at all. ADR-0001 records a three-rung fallback ladder. Lint degradation is survivable; `pnpm typecheck` under real TypeScript 7.0.2 is the authoritative type gate and is not negotiable.
+**TypeScript 7.0 ships no programmatic API** (it arrives in 7.1), and `typescript-eslint@8.66` throws outright on TypeScript ≥ 7. Full type-aware linting nonetheless works, via the `@typescript/typescript6` compat package running side-by-side: the name `typescript` is aliased to it so every tool needing the API resolves there, while TS 7 installs as `@typescript/native` and keeps the `tsc` binary. ADR-0001 records the mechanism, what failed, and the revisit trigger. **The alias reads backwards in `package.json` and must not be "corrected"** — `pnpm typecheck` runs real TypeScript 7.0.2 and is the authoritative type gate.
 
-**Why not Rust.** The idea doc names Tauri + Rust + SQLite as the stack. That is the *shell* (B1). M0 explicitly requires no app, and a JSONL reader plus a classifier plus a versioned store is faster to falsify in TypeScript. B1 reads the same SQLite file; M0 stays a CLI rather than being ported.
+**Why not Rust.** The idea doc names Tauri + Rust + SQLite as the stack. That is the _shell_ (B1). M0 explicitly requires no app, and a JSONL reader plus a classifier plus a versioned store is faster to falsify in TypeScript. B1 reads the same SQLite file; M0 stays a CLI rather than being ported.
 
 ## Commands
 
@@ -117,7 +117,11 @@ src/
 tests/
   unit/            Pure-function tests; no filesystem, no network
   integration/     Against fixtures/ and a temp SQLite file
-  setup.ts         Points HOME at a temp dir; stubs fetch to throw
+  setup.ts         Sandboxes HOME, stubs fetch, guards the real corpus path.
+                   Runs at MODULE SCOPE — see ADR-0001.
+  helpers/
+    tmp.ts         Temp dirs and temp DB paths, auto-cleaned
+    fixtures.ts    Fixture path resolution and reading
 fixtures/
   corpus/          Small hand-built JSONL files covering known edge cases
   golden/          Expected normalizer output, committed
@@ -233,7 +237,7 @@ The filter requires all three of: `origin.kind === "human"`, a `promptSource` in
 Current on-disk distribution:
 
 | Depth below `~/.claude/projects/` | Files | What they are |
-|---|---|---|
+| --- | --- | --- |
 | 1 (`<project>/<session>.jsonl`) | 593 | Top-level sessions — where humans type |
 | 3 (`<project>/<session>/subagents/agent-*.jsonl`) | 971 | Subagent transcripts |
 | 5 | 929 | Nested subagent transcripts |
@@ -256,9 +260,9 @@ Reporting `input_tokens` alone as "tokens consumed" understates that turn by fou
 
 ### Sessions form trees, not lists
 
-Every record carries `uuid` and `parentUuid`. Conversations branch — rewinds and edits create siblings. The reader reconstructs the tree and, for prompt extraction, walks only the path to the *final* leaf, so abandoned branches are not double-counted as repeated feedback. This matters directly: the headline "150+ restatements" claim would inflate if abandoned branches were counted.
+Every record carries `uuid` and `parentUuid`. Conversations branch — rewinds and edits create siblings. The reader reconstructs the tree and, for prompt extraction, walks only the path to the _final_ leaf, so abandoned branches are not double-counted as repeated feedback. This matters directly: the headline "150+ restatements" claim would inflate if abandoned branches were counted.
 
-**`last-prompt` is an append-only checkpoint stream, not a session attribute.** Measured over a 120-file sample: 111 files carry *more than one* `last-prompt` record, each with a distinct `leafUuid`; one observed file has 38. Claude Code writes one after each turn. Nine files carry exactly one, and none carry zero — but a crashed or killed session can produce zero, so the fallback is required.
+**`last-prompt` is an append-only checkpoint stream, not a session attribute.** Measured over a 120-file sample: 111 files carry _more than one_ `last-prompt` record, each with a distinct `leafUuid`; one observed file has 38. Claude Code writes one after each turn. Nine files carry exactly one, and none carry zero — but a crashed or killed session can produce zero, so the fallback is required.
 
 The selection rule, stated so five agents do not each invent one:
 
@@ -284,7 +288,7 @@ Consequence for the schema: `records.uuid` is a primary key, and only uuid-beari
 
 Token accounting reads top-level `usage` and **ignores `iterations` entirely** — measured, not assumed. Evidence and reasoning in `docs/adr/0003-record-identity.md`.
 
-A fixture in which the two disagree pins the decision, so that if Claude Code ever emits `iterations` with length ≥ 2 the question is re-answered rather than silently mis-summed. Guessing that top-level *excluded* iterations would have doubled every token figure in the report — a plausible-looking number, wrong by exactly 2×, with nothing to crash.
+A fixture in which the two disagree pins the decision, so that if Claude Code ever emits `iterations` with length ≥ 2 the question is re-answered rather than silently mis-summed. Guessing that top-level _excluded_ iterations would have doubled every token figure in the report — a plausible-looking number, wrong by exactly 2×, with nothing to crash.
 
 ## Testing strategy
 
@@ -301,7 +305,7 @@ A fixture in which the two disagree pins the decision, so that if Claude Code ev
 **Which level catches what:**
 
 | Concern | Level |
-|---|---|
+| --- | --- |
 | Human-prompt filtering | Unit, table-driven — see "The filter test table" below |
 | Conversation-tree reconstruction | Unit, on branched fixtures, bidirectional (root→leaf and leaf→root must agree) |
 | Token aggregation arithmetic | Unit + property (partition invariance) |
@@ -318,7 +322,7 @@ Fixtures prove the code does what its author thinks. They cannot prove that what
 So `corpus verify` gives every silently-wrong-able number a second computation that **shares no code with the production path**. It runs on the author's machine only, never in CI, and its output is the evidence for closing M0.
 
 | Check | The failure it catches |
-|---|---|
+| --- | --- |
 | File/session/project counts vs `find`, ±1% | Missed files, wrong glob depth |
 | Human-prompt share **of depth-1 user records** within **[2%, 8%]** | The 25× overcount. Filtering on `type === "user"` alone reads ~100% and trips instantly |
 | Independent ~10-line filter reimplementation (raw `JSON.parse`, no Zod) must match exactly | Zod-layer artifacts only: a `.default()` silently rewriting a field, or a schema rejection reclassifying a human prompt as malformed **before the filter ever sees it** — invisible to any test of `humanPromptText` itself |
@@ -330,7 +334,7 @@ So `corpus verify` gives every silently-wrong-able number a second computation t
 
 Diagnostics must **distinguish JSON-parse failure from schema rejection**, with per-field rejection reasons ranked in `corpus stats`. The two have different causes and different fixes, and collapsing them hides the second.
 
-**Every rate in this table names its denominator, and this is not pedantry.** The human-prompt share is 3.63% of depth-1 user records but **1.15% of all-depth user records** — so a band written without a denominator fails a *correct* implementation the moment someone scans with `--full`. Subagent transcripts are dense with tool-result user records and contain no human prompts by construction, which drags the ratio down without anything being wrong.
+**Every rate in this table names its denominator, and this is not pedantry.** The human-prompt share is 3.63% of depth-1 user records but **1.15% of all-depth user records** — so a band written without a denominator fails a _correct_ implementation the moment someone scans with `--full`. Subagent transcripts are dense with tool-result user records and contain no human prompts by construction, which drags the ratio down without anything being wrong.
 
 **What this harness does not catch.** The independent reimplementation controls for validation-layer artifacts. It does **not** catch both implementations sharing a misreading of this spec — they are transcriptions of the same sentences, written by the same agent, in the same session. That failure mode has exactly one defense in M0: the stratified human spot-check in criterion 2. Which is why that check is worth more attention than its size suggests.
 
@@ -341,15 +345,15 @@ The filter is a three-way AND over `promptSource`, `origin.kind`, and content sh
 Test the 11 combinations that actually occur, plus the constructed cells that discriminate between correct and plausibly-wrong implementations. Each row carries its real frequency, so the table also documents what the corpus contains:
 
 | `promptSource` | `origin.kind` | content | count | human? |
-|---|---|---:|---:|---|
-| *absent* | *absent* | array, no text | 24,631 | no — the tool-result bulk |
+| --- | --- | --: | --: | --- |
+| _absent_ | _absent_ | array, no text | 24,631 | no — the tool-result bulk |
 | `typed` | `human` | string | 853 | **yes** |
 | `system` | `task-notification` | string | 563 | no |
-| `sdk` | *absent* | string | 388 | no |
-| *absent* | *absent* | array + text | 119 | no |
+| `sdk` | _absent_ | string | 388 | no |
+| _absent_ | _absent_ | array + text | 119 | no |
 | `suggestion_accepted` | `human` | string | 101 | **yes** |
-| *absent* | *absent* | string | 101 | no |
-| `system` | *absent* | string | 25 | no |
+| _absent_ | _absent_ | string | 101 | no |
+| `system` | _absent_ | string | 25 | no |
 | `queued` | `human` | string | 13 | **yes** |
 | `typed` | `human` | array + text | 7 | **yes** — the pasted-screenshot case |
 | `sdk` | `human` | array + text | 3 | no — **the discriminating cell** |
@@ -368,7 +372,7 @@ The idea doc's own numbers came from 4 independent agents over a 320-prompt samp
 - Write every fingerprint change as a new CoW revision with a timestamp and a pointer to what it superseded.
 - Typecheck and lint clean before any task is called done.
 - Keep generated data in `data/`, which is gitignored.
-- Fail loudly on schema violations in *our* data; degrade gracefully on schema surprises in *corpus* data.
+- Fail loudly on schema violations in _our_ data; degrade gracefully on schema surprises in _corpus_ data.
 - Make scans idempotent and resumable — 1.2GB takes a while and will be interrupted.
 - Record the corpus reader's own version stamp alongside scanned data, so a reader-logic change is diagnosable later.
 
@@ -376,7 +380,7 @@ The idea doc's own numbers came from 4 independent agents over a 320-prompt samp
 
 - Adding any dependency beyond the list in Tech stack.
 - Changing the SQLite schema after the first migration ships.
-- Anything that sends corpus content off the machine, including to the Anthropic API. The classifier does this by necessity — the boundary is that the *set* of prompts sent is explicit and reviewable, never "the whole corpus, implicitly."
+- Anything that sends corpus content off the machine, including to the Anthropic API. The classifier does this by necessity — the boundary is that the _set_ of prompts sent is explicit and reviewable, never "the whole corpus, implicitly."
 - Changing the human-prompt filter definition. It silently changes every historical number.
 - Committing anything under `data/`.
 
@@ -395,17 +399,17 @@ Specific and testable. M0 is done when all seven hold.
 
 1. **Scan completeness.** `corpus scan` over the real corpus completes without unhandled errors and `corpus stats` reports file, session, and project counts matching an independent `find` count within 1%. Unknown record types are reported, not fatal.
 
-   `corpus stats` must report **"files seen" and "files parsed" as separate numbers.** `find` sees every file, but a default scan *parses* only those at depth 1 and *inventories* the rest — roughly a 1:4 ratio. Collapsing the two invites someone to "fix" a false mismatch by loosening the check.
+   `corpus stats` must report **"files seen" and "files parsed" as separate numbers.** `find` sees every file, but a default scan _parses_ only those at depth 1 and _inventories_ the rest — roughly a 1:4 ratio. Collapsing the two invites someone to "fix" a false mismatch by loosening the check.
 
 2. **Filter correctness.** **Zero disagreements** between `humanPromptText` and human judgment of "did a person type this", over a stratified sample of **50 records the filter accepted and 50 it rejected**, judged without showing the filter's verdict. Any disagreement is investigated and either fixed or documented as a deliberate exclusion before M0 closes.
 
    Two deliberate departures from the obvious framing:
 
-   *Stratified, not uniform.* A uniform sample of 100 user records at the measured 3.6% human rate contains roughly four positives and cannot measure precision at all.
+   _Stratified, not uniform._ A uniform sample of 100 user records at the measured 3.6% human rate contains roughly four positives and cannot measure precision at all.
 
-   *A defect count, not a percentage.* The earlier draft of this criterion asked for ≥99% precision and recall. At n=50 the finest resolution on precision is 2%, so "≥99%" is satisfiable only by a perfect score — and recall is worse, since a 50-record rejected sample showing zero misses is consistent with true recall anywhere from ~94% to 100%. The instrument cannot resolve the bar it was asked to check. Zero-disagreements is the same standard stated in terms the sample can actually measure, and it bounds the error rate at roughly ≤6% with 95% confidence.
+   _A defect count, not a percentage._ The earlier draft of this criterion asked for ≥99% precision and recall. At n=50 the finest resolution on precision is 2%, so "≥99%" is satisfiable only by a perfect score — and recall is worse, since a 50-record rejected sample showing zero misses is consistent with true recall anywhere from ~94% to 100%. The instrument cannot resolve the bar it was asked to check. Zero-disagreements is the same standard stated in terms the sample can actually measure, and it bounds the error rate at roughly ≤6% with 95% confidence.
 
-   This is the *only* check in M0 that catches the implementation and the spec sharing a misreading — `corpus verify`'s independent reimplementation does not, because it is a transcription of the same sentences. Worth the hour it takes.
+   This is the _only_ check in M0 that catches the implementation and the spec sharing a misreading — `corpus verify`'s independent reimplementation does not, because it is a transcription of the same sentences. Worth the hour it takes.
 
 3. **Reproducibility.** `label sample --seed 42` twice produces byte-identical output. `corpus scan` run twice produces identical row counts.
 
@@ -415,8 +419,8 @@ Specific and testable. M0 is done when all seven hold.
 
    The procedure, pre-committed:
 
-   1. Before hand-labeling, run the machine pass over the **current** corpus with the parameters recorded in `data/labels/machine-run.json` (n, seed, model, prompt hash). Its observed feedback rate is the prior *p*.
-   2. `label report` flags an observed hand-labeled rate outside *p* ± 3σ, where σ = √(*p*(1−*p*)/200) — approximately ±2.6% at p ≈ 0.166.
+   1. Before hand-labeling, run the machine pass over the **current** corpus with the parameters recorded in `data/labels/machine-run.json` (n, seed, model, prompt hash). Its observed feedback rate is the prior _p_.
+   2. `label report` flags an observed hand-labeled rate outside _p_ ± 3σ, where σ = √(_p_(1−*p*)/200) — approximately ±2.6% at p ≈ 0.166.
    3. The band is computed and written to disk **before** the first hand label is entered, and its value is committed. A flag means the filter or the sample is wrong, and is investigated before M0 closes.
 
    Step 3 is what makes this a pre-commitment rather than a post-hoc rationalisation, and it satisfies the standing rule in `docs/protocols/report-scoring.md`: the threshold exists in a commit that predates the measurement it gates.

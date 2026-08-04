@@ -4,7 +4,7 @@ Status: accepted · Date: 2026-08-03 · Expands `src/domain/` in the spec's proj
 
 ## Context
 
-Five agents build Phase 1 in parallel on disjoint file sets. Every shape two of them share is a coordination risk: if the store agent and the normalizer agent each invent a row shape, the seam breaks at integration, and if they invent *compatible but different* shapes it breaks silently.
+Five agents build Phase 1 in parallel on disjoint file sets. Every shape two of them share is a coordination risk: if the store agent and the normalizer agent each invent a row shape, the seam breaks at integration, and if they invent _compatible but different_ shapes it breaks silently.
 
 These decisions were initially recorded only in beads issue descriptions. That is the wrong home. Beads lives in a Dolt database synced over `refs/dolt/data` — a different ref namespace from `docs/`, so a doc/issue contradiction never appears in a normal diff, and an agent handed the spec alone cannot reconstruct the contract. This ADR is the source of truth; beads issues point at it.
 
@@ -18,10 +18,10 @@ These decisions were initially recorded only in beads issue descriptions. That i
 declare const brand: unique symbol
 type Brand<T, B extends string> = T & { readonly [brand]: B }
 
-export type SessionId  = Brand<string, 'SessionId'>
+export type SessionId = Brand<string, 'SessionId'>
 export type RecordUuid = Brand<string, 'RecordUuid'>
 export type ProjectDir = Brand<string, 'ProjectDir'>
-export type ScanRunId  = Brand<number, 'ScanRunId'>
+export type ScanRunId = Brand<number, 'ScanRunId'>
 export type RevisionId = Brand<number, 'RevisionId'>
 ```
 
@@ -47,11 +47,11 @@ export interface Prompt {
   readonly uuid: RecordUuid
   readonly sessionId: SessionId
   readonly projectDir: ProjectDir
-  readonly text: string          // extraction rule pinned in the spec
+  readonly text: string // extraction rule pinned in the spec
   readonly source: PromptSource
   readonly originKind: string | null
-  readonly isHuman: boolean      // computed once, in corpus/
-  readonly onFinalPath: boolean  // computed once, in corpus/
+  readonly isHuman: boolean // computed once, in corpus/
+  readonly onFinalPath: boolean // computed once, in corpus/
   readonly isSidechain: boolean
   readonly timestamp: string
   readonly gitBranch: string | null
@@ -66,11 +66,11 @@ export interface Prompt {
 ```ts
 export type ScanEvent =
   | { readonly kind: 'inventory'; readonly file: CorpusFile }
-  | { readonly kind: 'session';   readonly bundle: SessionBundle }
-  | { readonly kind: 'done';      readonly summary: ScanSummary }
+  | { readonly kind: 'session'; readonly bundle: SessionBundle }
+  | { readonly kind: 'done'; readonly summary: ScanSummary }
 ```
 
-`inventory` is emitted for **every file at every depth, always** — even without `--full`. Criterion 1 compares `corpus stats` against an independent `find` count, which sees all 2,500 files; discovery therefore always walks the full tree, and only *parsing* is depth-gated.
+`inventory` is emitted for **every file at every depth, always** — even without `--full`. Criterion 1 compares `corpus stats` against an independent `find` count, which sees all 2,500 files; discovery therefore always walks the full tree, and only _parsing_ is depth-gated.
 
 ### Claims cannot exist without evidence
 
@@ -101,8 +101,13 @@ This is the spec's "never ship an extractor whose output cannot be marked true o
 
 ```ts
 export interface ScanAnomaly {
-  readonly kind: 'corrupt-line' | 'unknown-record-type' | 'schema-mismatch'
-              | 'missing-leaf' | 'orphan-record' | 'cycle'
+  readonly kind:
+    | 'corrupt-line'
+    | 'unknown-record-type'
+    | 'schema-mismatch'
+    | 'missing-leaf'
+    | 'orphan-record'
+    | 'cycle'
   readonly file: string
   readonly line: number | null
   readonly detail: string
@@ -113,15 +118,19 @@ export interface ScanAnomaly {
 
 ```ts
 export type FatalCode =
-  | 'store-corruption'      // hash mismatch, FK failure, pragma failure
+  | 'store-corruption' // hash mismatch, FK failure, pragma failure
   | 'migration-failure'
-  | 'revision-integrity'    // CoW read-back hash mismatch
-  | 'our-schema-violation'  // Zod .parse() failure on OUR JSON
+  | 'revision-integrity' // CoW read-back hash mismatch
+  | 'our-schema-violation' // Zod .parse() failure on OUR JSON
   | 'io-failure'
-  | 'llm-exhausted'         // retries + escalation past the failure budget
+  | 'llm-exhausted' // retries + escalation past the failure budget
 
 export class FatalError extends Error {
-  constructor(readonly code: FatalCode, message: string, options?: { cause?: unknown }) {
+  constructor(
+    readonly code: FatalCode,
+    message: string,
+    options?: { cause?: unknown },
+  ) {
     super(message, options)
     this.name = 'FatalError'
   }
