@@ -45,6 +45,23 @@ const MessageContent = z.union([z.string(), z.array(z.unknown())])
  */
 const Timestamp = z.iso.datetime()
 
+/**
+ * The Claude Code version that wrote the record.
+ *
+ * Modeled on all four uuid-bearing types and nowhere else, which is exactly
+ * where the corpus puts it: measured over 400 files, `version` is present on
+ * 100% of `user`, `assistant`, `attachment`, and `system` records and on 0% of
+ * every uuid-less annotation type. It is also constant within a file (0 of 400
+ * files carried two values), which is what makes `sessions.cc_version` — a
+ * single per-session column that has existed since 0001_init.sql — the right
+ * home for it.
+ *
+ * `.optional()` despite that 100%, because the measurement is of today's
+ * corpus and a field that appeared can also disappear. ADR-0003's whole thesis
+ * is that this shape decays.
+ */
+const CcVersion = z.string().optional()
+
 // ---------------------------------------------------------------------------
 // The four uuid-bearing record types (ADR-0003: only these carry identity)
 // ---------------------------------------------------------------------------
@@ -58,6 +75,7 @@ const UserRecord = z.looseObject({
   cwd: z.string().optional(),
   gitBranch: z.string().optional(),
   isSidechain: z.boolean().optional(),
+  version: CcVersion,
   promptSource: z.string().optional(),
   origin: z.looseObject({ kind: z.string().optional() }).optional(),
   message: z.looseObject({
@@ -93,6 +111,7 @@ const AssistantRecord = z.looseObject({
   sessionId: z.string(),
   timestamp: Timestamp,
   isSidechain: z.boolean().optional(),
+  version: CcVersion,
   message: z.looseObject({
     role: z.literal('assistant'),
     model: z.string(),
@@ -108,6 +127,7 @@ const AttachmentRecord = z.looseObject({
   sessionId: z.string(),
   timestamp: Timestamp.optional(),
   isSidechain: z.boolean().optional(),
+  version: CcVersion,
 })
 export type AttachmentRecord = z.infer<typeof AttachmentRecord>
 
@@ -118,6 +138,7 @@ const SystemRecord = z.looseObject({
   sessionId: z.string(),
   timestamp: Timestamp.optional(),
   isSidechain: z.boolean().optional(),
+  version: CcVersion,
 })
 export type SystemRecord = z.infer<typeof SystemRecord>
 
