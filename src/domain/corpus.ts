@@ -31,7 +31,7 @@ export const HUMAN_PROMPT_SOURCES: ReadonlySet<PromptSource> = new Set<PromptSou
  *
  * `isHuman` and `onFinalPath` are computed once, inside `corpus/`, and carried.
  * No downstream module re-derives them. That is the single most important
- * property of this type: the 25x human-prompt overcount and the abandoned-
+ * property of this type: the 27x human-prompt overcount and the abandoned-
  * branch double-count can each only be made in one place.
  */
 export interface Prompt {

@@ -336,12 +336,12 @@ So `corpus verify` gives every silently-wrong-able number a second computation t
 | Check | The failure it catches |
 | --- | --- |
 | File/session/project counts vs `find`, ±1% | Missed files, wrong glob depth |
-| Human-prompt share **of depth-1 user records** within **[2%, 8%]** | The 25× overcount. Filtering on `type === "user"` alone reads ~100% and trips instantly |
+| Human-prompt share **of depth-1 user records** within **[2%, 8%]** | The 27× overcount. Filtering on `type === "user"` alone reads ~100% and trips instantly |
 | Independent ~10-line filter reimplementation (raw `JSON.parse`, no Zod) must match exactly | Zod-layer artifacts only: a `.default()` silently rewriting a field, or a schema rejection reclassifying a human prompt as malformed **before the filter ever sees it** — invisible to any test of `humanPromptText` itself |
 | `jq` four-way token sums vs SQL aggregates, integer-exact | Missed files, double-counting on rescan, a dropped column |
 | Abandoned-branch prompt count **> 0** | A degenerate tree walk. If the delta is zero across 1.2GB, the walk is treating files as flat lists — rewinds demonstrably exist in three weeks of heavy use |
 | `cache_read` total **>** `input` total | Summing only `input_tokens` into the headline figure. One observed record has `input: 2` against `cache_read: 20,643`; getting this wrong understates cost by ~1000× and no fixture can catch it |
-| Schema-rejection rate < 0.1% of **parsed** lines | Good records vanishing into the malformed bin — the 25× error in reverse |
+| Schema-rejection rate < 0.1% of **parsed** lines | Good records vanishing into the malformed bin — the 27× error in reverse |
 | Double-scan row-count identity | Broken idempotency |
 
 Diagnostics must **distinguish JSON-parse failure from schema rejection**, with per-field rejection reasons ranked in `corpus stats`. The two have different causes and different fixes, and collapsing them hides the second.

@@ -64,7 +64,7 @@ A fixture is added in which `iterations` **disagrees** with top-level, so that t
 
 All 27,890 timestamps in a 120-file sample are `Z`-suffixed (`2026-07-14T21:44:57.560Z`); zero carry a numeric offset. `z.iso.datetime()` is therefore safe today.
 
-The underlying risk is not version-specific and does not go away: a schema rejection silently reclassifies a good record as malformed — the 25× human-prompt overcount in reverse, with records vanishing into the corrupt-line bin instead of appearing. The mitigation is not "pick the right validator" but structural:
+The underlying risk is not version-specific and does not go away: a schema rejection silently reclassifies a good record as malformed — the 27× human-prompt overcount in reverse, with records vanishing into the corrupt-line bin instead of appearing. The mitigation is not "pick the right validator" but structural:
 
 - Diagnostics **split JSON-parse failure from schema rejection**, with per-field rejection reasons ranked in `corpus stats`.
 - `corpus verify` gates on schema-rejection rate < 0.1% of **parsed** lines.

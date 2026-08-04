@@ -59,7 +59,7 @@ export interface Prompt {
 }
 ```
 
-`isHuman` and `onFinalPath` are computed in `corpus/` and carried, never re-derived downstream. This is what stops five callers from each reimplementing the filter slightly differently — the 25× overcount can only be made in one place.
+`isHuman` and `onFinalPath` are computed in `corpus/` and carried, never re-derived downstream. This is what stops five callers from each reimplementing the filter slightly differently — the 27× overcount can only be made in one place.
 
 ### The scan event stream
 

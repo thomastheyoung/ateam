@@ -88,13 +88,25 @@ export type UserRecord = z.infer<typeof UserRecord>
 /**
  * The four `usage` token fields, read from the TOP LEVEL only.
  *
- * `iterations` is deliberately absent from this schema. ADR-0003 measured
- * 19,390 assistant records: 19,375 carry `iterations` with length exactly 1,
- * byte-identical to top-level `usage`, and zero have length >= 2. Parsing
- * `iterations` here would invite a caller to sum it "for completeness" and
- * silently double every cost figure the moment Claude Code ever emits a
- * multi-element array — the fixture that pins this decision feeds top-level
- * and iterations DIFFERENT numbers specifically so that regression is loud.
+ * `iterations` is deliberately absent from this schema, and it is a sibling of
+ * these four rather than of `message` — it sits at `message.usage.iterations`,
+ * INSIDE the object this schema describes. That placement is the whole reason
+ * omitting it works: `looseObject` carries it through untouched and nothing
+ * downstream can read what it was never handed.
+ *
+ * Figures are not restated here; ADR-0003 and its 2026-08-04 addendum are the
+ * single source. An earlier version of this comment copied the sample's
+ * numbers, and both went stale at once when the full corpus contradicted them
+ * — including "zero have length >= 2", which is now known false. One number,
+ * one place.
+ *
+ * Parsing `iterations` here would invite a caller to sum it "for
+ * completeness". The fixture that pins the decision feeds top-level and
+ * iterations DIFFERENT numbers so that regression is loud — and note that the
+ * fixture originally placed its decoy at `message.iterations`, where
+ * `toTokenUsage` could never see it, so the tripwire passed by construction
+ * rather than by the code ignoring anything. A tripwire nobody re-measures is
+ * a comment.
  */
 const Usage = z.looseObject({
   input_tokens: z.number(),
