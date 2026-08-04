@@ -1,0 +1,15 @@
+{
+  "fixture": "cache-heavy-iterations-mismatch.jsonl",
+  "lines": [
+    { "outcome": "ok", "recordType": "x-fixture-note", "kind": "unknown-type" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "assistant", "kind": "assistant" },
+    { "outcome": "ok", "recordType": "last-prompt", "kind": "last-prompt" }
+  ],
+  "usage": {
+    "input_tokens": 2,
+    "output_tokens": 40,
+    "cache_creation_input_tokens": 25180,
+    "cache_read_input_tokens": 20643
+  }
+}

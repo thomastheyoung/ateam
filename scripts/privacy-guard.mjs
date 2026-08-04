@@ -127,15 +127,68 @@ const SELF_TEST = 'tests/integration/privacy-guard.test.ts'
 const SKIP_CONTENT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.ico', '.pdf', '.zip', '.woff2'])
 
 /**
- * A file may opt out of ONE content rule with an inline marker naming it:
+ * A match may opt out of ONE content rule with an inline marker naming it:
  *
  *   privacy-guard:allow-real-path — documentation example
  *
  * Deliberately per-rule and requiring a reason, so an exemption is a visible,
  * reviewable line in the diff rather than a silent config entry.
+ *
+ * THE MARKER IS SCOPED TO THE LINES THE MATCH SPANS, not to the whole file.
+ * File-wide was the obvious reading and it is wrong in a way that gets worse
+ * over time: one marker on line 1 of a fixture would disable the rule for
+ * every line ever appended to it afterwards. Verified before this was fixed —
+ * a record carrying real prompt text with a sanitized uuid and cwd was blocked
+ * without the marker and reported CLEAN with it, which is precisely how a
+ * fixture gets extended and precisely the leak no other rule catches.
+ *
+ * `matchStart`/`matchEnd` are byte offsets into the full text. A rule whose
+ * pattern spans lines (the transcript rules use `[\s\S]{0,400}?` to find a
+ * `parentUuid` near a `message` key) is exempted only if the marker sits
+ * within the span it actually matched.
  */
-function allowsRule(text, ruleId) {
-  return new RegExp(`privacy-guard:allow-${ruleId}`).test(text)
+function allowsRule(text, ruleId, matchStart, matchEnd) {
+  const lineStart = text.lastIndexOf('\n', matchStart) + 1
+  const lineEndIndex = text.indexOf('\n', matchEnd)
+  const lineEnd = lineEndIndex === -1 ? text.length : lineEndIndex
+  const span = text.slice(lineStart, lineEnd)
+  return new RegExp(`privacy-guard:allow-${ruleId}`).test(span)
+}
+
+/**
+ * Every match of `pattern` in `text`, with its offsets.
+ *
+ * All matches, not just the first: with per-match exemptions, stopping at
+ * match one would let an exempted line hide an unexempted leak further down.
+ */
+function allMatches(pattern, text) {
+  const global = new RegExp(
+    pattern.source,
+    pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`,
+  )
+  const found = []
+  let match
+  while ((match = global.exec(text)) !== null) {
+    found.push({ value: match[0], start: match.index, end: match.index + match[0].length })
+    // A zero-length match would spin forever.
+    if (match[0].length === 0) global.lastIndex += 1
+  }
+  return found
+}
+
+/** Records a violation for each match not exempted on its own line. */
+function checkRule(rule, text, relativePath, violations) {
+  for (const match of allMatches(rule.pattern, text)) {
+    if (rule.exemptible && allowsRule(text, rule.id, match.start, match.end)) continue
+    violations.push({
+      path: relativePath,
+      why: rule.why,
+      sample: match.value.slice(0, 60),
+    })
+    // One report per rule per file is enough to fail the commit; more would
+    // bury the signal under a thousand lines for a leaked transcript.
+    return
+  }
 }
 
 /** Path segments, so rules match regardless of how a path is expressed. */
@@ -221,14 +274,7 @@ function check(paths, fromIndex) {
     }
 
     for (const rule of FORBIDDEN_CONTENT) {
-      const match = rule.pattern.exec(text)
-      if (match && !(rule.exemptible && allowsRule(text, rule.id))) {
-        violations.push({
-          path: relativePath,
-          why: rule.why,
-          sample: match[0].slice(0, 60),
-        })
-      }
+      checkRule(rule, text, relativePath, violations)
     }
 
     // Segment match, not a string prefix. `relative()` from the repo root to a
@@ -237,17 +283,10 @@ function check(paths, fromIndex) {
     // ones — for any absolute path or any invocation from a subdirectory.
     if (isUnderFixtures(relativePath)) {
       for (const rule of FIXTURE_RULES) {
-        const match = rule.pattern.exec(text)
         // Exemptible, because a fixture may legitimately need a second
         // UUID-shaped field. Without an escape hatch an agent's only option is
         // --no-verify, which removes every gate rather than one.
-        if (match && !(rule.exemptible && allowsRule(text, rule.id))) {
-          violations.push({
-            path: relativePath,
-            why: rule.why,
-            sample: match[0].slice(0, 60),
-          })
-        }
+        checkRule(rule, text, relativePath, violations)
       }
     }
   }

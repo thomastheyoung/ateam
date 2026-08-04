@@ -1,0 +1,19 @@
+{
+  "fixture": "filter-table.jsonl",
+  "lines": [
+    { "outcome": "ok", "recordType": "x-fixture-note", "kind": "unknown-type" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "last-prompt", "kind": "last-prompt" }
+  ]
+}

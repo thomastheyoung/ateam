@@ -1,0 +1,44 @@
+{
+  "cacheHit": true,
+  "entries": [
+    {
+      "itemId": "item-1",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 42, "output": 38, "cacheCreation": 0, "cacheRead": 812 },
+      "classification": {
+        "isFeedback": true,
+        "tier": "executable",
+        "crossProject": true,
+        "dimension": "process",
+        "polarity": "negative",
+        "confidence": 0.94
+      }
+    },
+    {
+      "itemId": "item-2",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 40, "output": 20, "cacheCreation": 0, "cacheRead": 812 },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.99
+      }
+    },
+    {
+      "itemId": "item-3",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 55, "output": 41, "cacheCreation": 0, "cacheRead": 812 },
+      "classification": {
+        "isFeedback": true,
+        "tier": "judged",
+        "crossProject": false,
+        "dimension": "output",
+        "polarity": "praise",
+        "confidence": 0.88
+      }
+    }
+  ]
+}

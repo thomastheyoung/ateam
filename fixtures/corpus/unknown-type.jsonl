@@ -1,0 +1,4 @@
+{"type":"x-fixture-note","note":"An unrecognized record type. ADR-0003: Claude Code adds types between versions, and a hard schema failure here would turn a routine upgrade into an outage. Must be counted, never fatal. privacy-guard:allow-transcript-record — hand-built fixture, not corpus data."}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000101","parentUuid":null,"sessionId":"s-unknown","timestamp":"2026-08-01T00:00:00.000Z","cwd":"/home/fixture/proj","promptSource":"typed","origin":{"kind":"human"},"message":{"role":"user","content":"start a session"},"x-guard":"privacy-guard:allow-transcript-record — hand-built fixture, not corpus data"}
+{"type":"holographic-checkpoint","uuid":"00000000-0000-4000-8000-000000000102","sessionId":"s-unknown","payload":{"future":"field Claude Code has not shipped yet"}}
+{"type":"last-prompt","leafUuid":"00000000-0000-4000-8000-000000000101","sessionId":"s-unknown"}

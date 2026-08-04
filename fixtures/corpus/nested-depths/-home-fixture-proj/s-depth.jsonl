@@ -1,0 +1,4 @@
+{"type":"x-fixture-note","note":"Depth-1 top-level session owning the depth-3 and depth-5 subagent transcripts under this same directory tree, so the depth fixtures form a realistic nested example rather than orphaned files. privacy-guard:allow-transcript-record — hand-built fixture, not corpus data."}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000701","parentUuid":null,"sessionId":"s-depth","timestamp":"2026-08-01T00:00:00.000Z","cwd":"/home/fixture/proj","promptSource":"typed","origin":{"kind":"human"},"message":{"role":"user","content":"spin up a subagent"},"x-guard":"privacy-guard:allow-transcript-record — hand-built fixture, not corpus data"}
+{"type":"agent-name","sessionId":"s-depth","name":"outer-agent"}
+{"type":"last-prompt","leafUuid":"00000000-0000-4000-8000-000000000701","sessionId":"s-depth"}

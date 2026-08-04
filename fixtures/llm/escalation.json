@@ -1,0 +1,50 @@
+{
+  "cacheHit": true,
+  "entries": [
+    {
+      "itemId": "low-conf-1",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 48, "output": 36, "cacheCreation": 0, "cacheRead": 812 },
+      "classification": {
+        "isFeedback": true,
+        "tier": "one-off",
+        "crossProject": false,
+        "dimension": "process",
+        "polarity": "negative",
+        "confidence": 0.42
+      }
+    },
+    {
+      "itemId": "low-conf-1",
+      "model": "claude-sonnet-5",
+      "usage": { "input": 48, "output": 44, "cacheCreation": 0, "cacheRead": 1200 },
+      "classification": {
+        "isFeedback": true,
+        "tier": "judged",
+        "crossProject": false,
+        "dimension": "process",
+        "polarity": "negative",
+        "confidence": 0.91
+      }
+    },
+    {
+      "itemId": "parse-fail-then-escalate",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 51, "output": 12, "cacheCreation": 0, "cacheRead": 812 },
+      "failure": { "reason": "parse-failure", "detail": "response was not valid JSON" }
+    },
+    {
+      "itemId": "parse-fail-then-escalate",
+      "model": "claude-sonnet-5",
+      "usage": { "input": 51, "output": 39, "cacheCreation": 0, "cacheRead": 1200 },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.97
+      }
+    }
+  ]
+}

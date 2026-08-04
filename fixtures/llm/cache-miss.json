@@ -1,0 +1,18 @@
+{
+  "cacheHit": false,
+  "entries": [
+    {
+      "itemId": "cold-1",
+      "model": "claude-opus-5",
+      "usage": { "input": 900, "output": 40, "cacheCreation": 0, "cacheRead": 0 },
+      "classification": {
+        "isFeedback": true,
+        "tier": "executable",
+        "crossProject": true,
+        "dimension": "output",
+        "polarity": "standing",
+        "confidence": 0.9
+      }
+    }
+  ]
+}

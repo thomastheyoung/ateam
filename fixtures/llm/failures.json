@@ -1,0 +1,23 @@
+{
+  "cacheHit": true,
+  "entries": [
+    {
+      "itemId": "refused",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 60, "output": 0, "cacheCreation": 0, "cacheRead": 812 },
+      "failure": { "reason": "refusal", "detail": "model declined to classify" }
+    },
+    {
+      "itemId": "exhausted",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 0, "output": 0, "cacheCreation": 0, "cacheRead": 0 },
+      "failure": { "reason": "exhausted-retries", "detail": "429 rate limited after 5 attempts" }
+    },
+    {
+      "itemId": "bad-schema",
+      "model": "claude-haiku-4-5",
+      "usage": { "input": 44, "output": 30, "cacheCreation": 0, "cacheRead": 812 },
+      "failure": { "reason": "invalid-schema", "detail": "confidence outside [0, 1]" }
+    }
+  ]
+}

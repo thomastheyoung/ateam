@@ -1,0 +1,8 @@
+{
+  "sourcePath": "fixtures/llm/sample-batch.json",
+  "items": [
+    { "id": "item-1", "text": "stop using var, use const" },
+    { "id": "item-2", "text": "add a login page" },
+    { "id": "item-3", "text": "nice work on the refactor" }
+  ]
+}

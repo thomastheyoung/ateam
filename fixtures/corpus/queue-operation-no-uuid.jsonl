@@ -1,0 +1,4 @@
+{"type":"x-fixture-note","note":"A queue-operation record, one of ADR-0003's thirteen no-uuid types. Counted per type in unknownTypeCounts, never inserted as a tree node — there is no uuid to insert it under. privacy-guard:allow-transcript-record — hand-built fixture, not corpus data."}
+{"type":"user","uuid":"00000000-0000-4000-8000-000000000a01","parentUuid":null,"sessionId":"s-queue","timestamp":"2026-08-01T00:00:00.000Z","cwd":"/home/fixture/proj","promptSource":"typed","origin":{"kind":"human"},"message":{"role":"user","content":"queue up some work"},"x-guard":"privacy-guard:allow-transcript-record — hand-built fixture, not corpus data"}
+{"type":"queue-operation","sessionId":"s-queue","operation":"enqueue","detail":"run the test suite"}
+{"type":"last-prompt","leafUuid":"00000000-0000-4000-8000-000000000a01","sessionId":"s-queue"}

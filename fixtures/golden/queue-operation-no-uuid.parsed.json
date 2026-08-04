@@ -1,0 +1,9 @@
+{
+  "fixture": "queue-operation-no-uuid.jsonl",
+  "lines": [
+    { "outcome": "ok", "recordType": "x-fixture-note", "kind": "unknown-type" },
+    { "outcome": "ok", "recordType": "user", "kind": "user" },
+    { "outcome": "ok", "recordType": "queue-operation", "kind": "no-uuid" },
+    { "outcome": "ok", "recordType": "last-prompt", "kind": "last-prompt" }
+  ]
+}

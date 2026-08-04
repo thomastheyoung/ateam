@@ -1,0 +1,173 @@
+{
+  "cacheHit": true,
+  "entries": [
+    {
+      "itemId": "ok-1",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-2",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-3",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-4",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-5",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-6",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "ok-7",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "classification": {
+        "isFeedback": false,
+        "tier": null,
+        "crossProject": null,
+        "dimension": null,
+        "polarity": null,
+        "confidence": 0.95
+      }
+    },
+    {
+      "itemId": "fail-1",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "failure": {
+        "reason": "parse-failure",
+        "detail": "malformed json"
+      }
+    },
+    {
+      "itemId": "fail-2",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "failure": {
+        "reason": "parse-failure",
+        "detail": "malformed json"
+      }
+    },
+    {
+      "itemId": "fail-3",
+      "model": "claude-haiku-4-5",
+      "usage": {
+        "input": 40,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 812
+      },
+      "failure": {
+        "reason": "parse-failure",
+        "detail": "malformed json"
+      }
+    }
+  ]
+}
