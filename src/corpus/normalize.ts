@@ -749,7 +749,7 @@ function sessionIdFromPath(path: string): string {
  * Every `AnomalyKind`, so `ScanSummary.anomalyCounts` can be seeded with all
  * of them at 0 rather than only the kinds a given scan happened to produce.
  * `domain/corpus.ts` is frozen (ADR-0004) and exports no such array, so it is
- * kept here, next to the one function that needs it. `Record<AnomalyKind, 0>`
+ * kept here, next to the one function that needs it. `Record<AnomalyKind, number>`
  * below makes the compiler — not a runtime assertion — catch a future kind
  * added to the union without a matching entry here.
  */

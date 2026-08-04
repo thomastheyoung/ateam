@@ -90,8 +90,17 @@ export interface IngestApi {
   /** Idempotency: false when size and mtime are unchanged since the last scan. */
   shouldParse(file: CorpusFile): boolean
   recordInventory(runId: ScanRunId, file: CorpusFile): void
-  /** One transaction per file: delete-then-reinsert, so a rescan cannot duplicate. */
+  /**
+   * One transaction per file: delete-then-reinsert, so a rescan cannot
+   * duplicate. Also persists `bundle.anomalies` in that same transaction —
+   * there is no separate call needed for anomalies belonging to this bundle.
+   */
   loadSession(runId: ScanRunId, bundle: SessionBundle): void
+  /**
+   * For anomalies with no owning `SessionBundle` — walk-level failures such
+   * as a file that could not be opened at all. Anomalies that belong to a
+   * bundle are recorded by `loadSession`, not here.
+   */
   recordAnomalies(runId: ScanRunId, anomalies: readonly ScanAnomaly[]): void
   finishRun(runId: ScanRunId, summary: ScanSummary): void
 }
@@ -210,7 +219,7 @@ export interface Store {
   readonly query: QueryApi
   readonly labels: LabelApi
   readonly revisions: RevisionStore
-  /** Idempotent. Calls on a closed store raise `FatalError('store-corruption')`. */
+  /** Idempotent: a second call is a no-op, so a `finally` block can call it unconditionally. */
   close(): void
 }
 

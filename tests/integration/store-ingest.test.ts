@@ -3,12 +3,13 @@ import {
   asProjectDir,
   asRecordUuid,
   asSessionId,
+  type AnomalyKind,
   type CorpusFile,
-  FatalError,
   type Prompt,
   type RecordSkeleton,
   type SessionBundle,
 } from '../../src/domain/index.ts'
+import Database from 'better-sqlite3'
 import { openStore } from '../../src/store/db.ts'
 import { assertLabelApiContract } from '../helpers/store-contract.ts'
 import { makeTempDbPath } from '../helpers/tmp.ts'
@@ -85,19 +86,17 @@ describe('openStore', () => {
     store.close()
   })
 
-  it('close() is idempotent-safe to call once, and rejects a second call', () => {
+  it('close() is idempotent', () => {
+    // A second close() is a no-op, matching the doc comment on `Store.close`.
+    // The CLI (a later wave) owns the store's lifetime through one
+    // try/finally; close() throwing FROM that finally while an exception is
+    // already in flight would REPLACE the original error, turning a
+    // diagnosable io-failure into a misleading store-corruption.
     const store = openStore({ path: makeTempDbPath() })
     store.close()
     expect(() => {
       store.close()
-    }).toThrow(FatalError)
-    try {
-      store.close()
-      expect.unreachable('close() on a closed store must throw')
-    } catch (error) {
-      expect(error).toBeInstanceOf(FatalError)
-      expect((error as FatalError).code).toBe('store-corruption')
-    }
+    }).not.toThrow()
   })
 
   describe('ingest', () => {
@@ -165,6 +164,15 @@ describe('openStore', () => {
       store.close()
     })
 
+    // Reuses ONE runId across both the initial load and the rescan — that is
+    // deliberate, and it is exactly why this test structurally cannot see the
+    // anomaly-idempotency bug (ateam-8sd): `recordAnomalies` was never called
+    // here at all, and `computeCorpusStats`'s anomaly GROUP BY has no
+    // scan_run_id scoping, so nothing about run identity is exercised by this
+    // test either way. `two scan runs over the same file produce identical
+    // anomaly counts` below calls `beginRun` TWICE, matching what a real
+    // rescan does, and asserts on anomalies specifically — the dimension this
+    // test never touches.
     it('loadSession followed by a rescan produces identical row counts (idempotency, criterion 3)', () => {
       const store = openStore({ path: makeTempDbPath() })
       const file = makeFile()
@@ -185,6 +193,175 @@ describe('openStore', () => {
       expect(secondStats.humanPrompts).toBe(firstStats.humanPrompts)
       expect(secondStats.sessions).toBe(1)
       expect(secondStats.totalUserRecords).toBe(1)
+
+      store.close()
+    })
+
+    it('two scan runs over the same file produce identical anomaly counts', () => {
+      // A real rescan calls beginRun once PER SCAN, not once for the whole
+      // test — reusing a single runId (as the test above does) cannot exercise
+      // this, because the bug is in how anomalies survive ACROSS runs, not
+      // within one. Anomalies travel on the bundle now (loadSession persists
+      // `bundle.anomalies` itself, in the same delete-then-reinsert
+      // transaction as everything else for the file) — see 'loadSession
+      // alone persists bundle anomalies' below for the test that pins that
+      // fold directly.
+      const store = openStore({ path: makeTempDbPath() })
+      const file = makeFile()
+      const bundle = makeBundle(file, {
+        anomalies: [
+          {
+            kind: 'unknown-record-type' as const,
+            file: file.path,
+            line: 1,
+            field: null,
+            detail: 'bad',
+          },
+        ],
+      })
+
+      const runFirst = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runFirst, file)
+      store.ingest.loadSession(runFirst, bundle)
+      const firstStats = store.query.corpusStats()
+
+      const runSecond = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runSecond, file)
+      store.ingest.loadSession(runSecond, bundle)
+      const secondStats = store.query.corpusStats()
+
+      // Absolutely first, then relatively. Two runs that BOTH lost their
+      // anomalies are `toEqual` each other, so a purely relative assertion
+      // reads "identically empty" as "identically correct" — it stays green
+      // if the insert in `loadSession` disappears entirely. Pinning the
+      // count at 1 is what makes the equality below mean something.
+      expect(firstStats.anomalyCounts['unknown-record-type']).toBe(1)
+      expect(secondStats.anomalyCounts['unknown-record-type']).toBe(1)
+
+      // Whole-object equality, not per-key: a sparse object (only the kinds
+      // that fired) and a dense one (all 9 AnomalyKind keys, absent ones 0)
+      // are not toEqual, so this also pins the dense-seeding fix (ateam-cim.12).
+      expect(secondStats.anomalyCounts).toEqual(firstStats.anomalyCounts)
+      expect(secondStats.rejectionsByField).toEqual(firstStats.rejectionsByField)
+
+      store.close()
+    })
+
+    it('the anomalies table itself is stable across two scan runs, not just the stats view', () => {
+      // Equal *stats* could in principle come from a scoped read over a
+      // growing table (e.g. a query that happened to filter by the latest
+      // scan_run_id) rather than from the table actually being pruned. This
+      // pins the table directly: reopen the same on-disk file with a raw
+      // `better-sqlite3` handle after closing the Store, the same idiom
+      // `tests/integration/store-cow.test.ts` uses to inspect storage below
+      // the `Store` surface.
+      const path = makeTempDbPath()
+      const store = openStore({ path })
+      const file = makeFile()
+      const anomalies = [
+        {
+          kind: 'unknown-record-type' as const,
+          file: file.path,
+          line: 1,
+          field: null,
+          detail: 'bad',
+        },
+        {
+          kind: 'unknown-record-type' as const,
+          file: file.path,
+          line: 2,
+          field: null,
+          detail: 'bad',
+        },
+      ]
+      const bundle = makeBundle(file, { anomalies })
+
+      const runFirst = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runFirst, file)
+      store.ingest.loadSession(runFirst, bundle)
+
+      const runSecond = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runSecond, file)
+      store.ingest.loadSession(runSecond, bundle)
+
+      store.close()
+
+      const raw = new Database(path, { readonly: true })
+      const row = raw.prepare('SELECT count(*) AS c FROM anomalies').get() as { c: number }
+      raw.close()
+
+      expect(row.c).toBe(anomalies.length)
+    })
+
+    it('loadSession alone persists bundle anomalies, and a second loadSession does not double them', () => {
+      // Proves the fold: no separate recordAnomalies call anywhere in this
+      // test. Before the fold, bundle anomalies existed only in
+      // `bundle.anomalies` on the wire — nothing in loadSession read that
+      // field, and a caller had to remember a second call, in the right
+      // order, to get them into the store at all.
+      const store = openStore({ path: makeTempDbPath() })
+      const file = makeFile()
+      const bundle = makeBundle(file, {
+        anomalies: [
+          { kind: 'cycle' as const, file: file.path, line: null, field: null, detail: 'A->B->A' },
+        ],
+      })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runId, file)
+
+      store.ingest.loadSession(runId, bundle)
+      expect(store.query.corpusStats().anomalyCounts.cycle).toBe(1)
+
+      // Reload the identical bundle — a rescan of an unchanged file — and
+      // confirm delete-then-reinsert, not accumulation.
+      store.ingest.loadSession(runId, bundle)
+      expect(store.query.corpusStats().anomalyCounts.cycle).toBe(1)
+
+      store.close()
+    })
+
+    it('loadSession does not delete walk-level anomalies recorded for the same path', () => {
+      // Measured defect: `recordAnomalies(unexpected-depth)` followed by
+      // `loadSession` for the SAME path silently dropped the walk anomaly to
+      // 0, because the original delete was unscoped by kind. Unreachable only
+      // because no depth-7 file exists in the corpus today — walk.ts assigns
+      // 'subagent' to any depth other than 1, and a `--full` scan parses
+      // subagents at any depth, so a deeper nesting gets BOTH an
+      // unexpected-depth anomaly and a bundle the moment it appears.
+      const store = openStore({ path: makeTempDbPath() })
+      const file = makeFile()
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runId, file)
+
+      // Walk-level: written by the equivalent of walkCorpus, before any
+      // bundle for this path exists.
+      store.ingest.recordAnomalies(runId, [
+        {
+          kind: 'unexpected-depth',
+          file: file.path,
+          line: null,
+          field: 'depth',
+          detail: 'expected depth in {1,3,5}, got 7',
+        },
+      ])
+
+      // Bundle-level: written by loadSession for the same path, carrying its
+      // own (different-kind) anomaly.
+      const bundle = makeBundle(file, {
+        anomalies: [
+          { kind: 'cycle' as const, file: file.path, line: null, field: null, detail: 'A->B->A' },
+        ],
+      })
+      store.ingest.loadSession(runId, bundle)
+
+      const stats = store.query.corpusStats()
+      // The walk anomaly must SURVIVE — this is the narrowing under test.
+      expect(stats.anomalyCounts['unexpected-depth']).toBe(1)
+      // The bundle's own anomaly must still have gone through its normal
+      // delete-then-reinsert — proving the delete got NARROWER, not
+      // disabled, rather than passing by accident because nothing was
+      // deleted at all.
+      expect(stats.anomalyCounts.cycle).toBe(1)
 
       store.close()
     })
@@ -221,6 +398,42 @@ describe('openStore', () => {
       expect(stats.anomalyCounts['schema-mismatch']).toBe(3)
       expect(stats.anomalyCounts['corrupt-line']).toBe(1)
       expect(stats.rejectionsByField[0]).toEqual({ field: 'timestamp', count: 2 })
+
+      store.close()
+    })
+
+    it('anomalyCounts is dense: every AnomalyKind is present, absent kinds report 0', () => {
+      // Before the fix, `anomalyCounts` was seeded from `{}` and populated
+      // only from GROUP BY rows, so a scan that produced exactly one kind left
+      // the other 8 keys `undefined` rather than 0 (measured: 1 of 9 keys
+      // present). A consumer reading `stats.anomalyCounts['cycle']` got
+      // `undefined`, not a reportable zero.
+      const store = openStore({ path: makeTempDbPath() })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+
+      store.ingest.recordAnomalies(runId, [
+        { kind: 'cycle', file: '/p/a.jsonl', line: null, field: null, detail: 'A->B->A' },
+      ])
+
+      const { anomalyCounts } = store.query.corpusStats()
+      const allKinds: readonly AnomalyKind[] = [
+        'corrupt-line',
+        'unknown-record-type',
+        'schema-mismatch',
+        'missing-leaf',
+        'orphan-record',
+        'cycle',
+        'duplicate-uuid',
+        'unexpected-depth',
+        'multiple-session-ids',
+      ]
+      expect(Object.keys(anomalyCounts)).toHaveLength(allKinds.length)
+      for (const kind of allKinds) {
+        expect(typeof anomalyCounts[kind]).toBe('number')
+      }
+      expect(anomalyCounts.cycle).toBe(1)
+      expect(anomalyCounts['corrupt-line']).toBe(0)
+      expect(anomalyCounts['duplicate-uuid']).toBe(0)
 
       store.close()
     })
@@ -331,6 +544,44 @@ describe('openStore', () => {
 
       const removed = store.query.pruneMissingFiles(new Set([file.path]))
       expect(removed).toBe(0)
+
+      store.close()
+    })
+
+    it('pruneMissingFiles clears anomalies for pruned files, and leaves a surviving file untouched', () => {
+      // `anomalies.file_path` has no FOREIGN KEY (0001_init.sql), so it does
+      // NOT cascade off the `files` DELETE the way sessions/records/prompts do
+      // — without change 2, a pruned transcript's anomalies live on forever,
+      // reported for a file `find` no longer sees (criterion 1 drift).
+      // Asserting the surviving file's anomalies SURVIVE is what stops an
+      // over-broad DELETE (e.g. one with no WHERE clause) from passing this.
+      const store = openStore({ path: makeTempDbPath() })
+      const prunedFile = makeFile({ path: '/p/pruned.jsonl' })
+      const survivingFile = makeFile({ path: '/p/surviving.jsonl' })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(runId, prunedFile)
+      store.ingest.recordInventory(runId, survivingFile)
+      store.ingest.recordAnomalies(runId, [
+        {
+          kind: 'unknown-record-type',
+          file: prunedFile.path,
+          line: 1,
+          field: null,
+          detail: 'bad',
+        },
+        {
+          kind: 'unknown-record-type',
+          file: survivingFile.path,
+          line: 1,
+          field: null,
+          detail: 'bad',
+        },
+      ])
+      expect(store.query.corpusStats().anomalyCounts['unknown-record-type']).toBe(2)
+
+      const removed = store.query.pruneMissingFiles(new Set([survivingFile.path]))
+      expect(removed).toBe(1)
+      expect(store.query.corpusStats().anomalyCounts['unknown-record-type']).toBe(1)
 
       store.close()
     })

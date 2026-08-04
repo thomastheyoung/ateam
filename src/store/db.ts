@@ -137,6 +137,22 @@ function openDatabase(options: StoreOptions, logger: Logger): Database.Database 
   return db
 }
 
+/**
+ * Kinds produced by `walkCorpus` itself, which belong to no `SessionBundle` —
+ * see `normalize.ts`'s "WALK ANOMALIES belong to no session" comment.
+ * `loadSession`'s delete-then-reinsert must not touch these: walk anomalies
+ * land on the SAME real corpus path a bundle for that file also carries
+ * (`walk.ts` sets `file` to the actual `.jsonl`), and a `--full` scan parses
+ * subagents at any depth, so a depth-7 file gets BOTH an `unexpected-depth`
+ * anomaly from the walk AND a bundle from `normalizeFile` the moment deeper
+ * nesting exists — 0001_init.sql already anticipates it as "plausible."
+ * `satisfies readonly AnomalyKind[]` is what makes this exhaustive by
+ * construction: adding a tenth `AnomalyKind` forces whoever adds it to
+ * decide whether it belongs here, rather than silently leaving `loadSession`
+ * free to delete a kind it did not write.
+ */
+const WALK_ANOMALY_KINDS = ['unexpected-depth'] as const satisfies readonly AnomalyKind[]
+
 // --- IngestApi ---------------------------------------------------------
 
 function createIngestApi(db: Database.Database): IngestApi {
@@ -292,6 +308,28 @@ function createIngestApi(db: Database.Database): IngestApi {
     VALUES (?, ?, ?, ?, ?, ?)
   `)
 
+  // `anomalies.file_path` has no FOREIGN KEY (see 0001_init.sql) — it is a
+  // bare TEXT column, so nothing cascades into it. Without this, delete-then-
+  // reinsert on `sessions` and `files` leaves anomalies from earlier runs
+  // piling up forever: `computeCorpusStats` has no run scoping, so a second
+  // scan of the same file reports double counts.
+  //
+  // NARROWED to exclude WALK_ANOMALY_KINDS, deliberately — this statement
+  // backs `loadSession`, which can only ever have WRITTEN bundle-level
+  // anomalies for this path (normalizeFile's eight kinds), never a walk-level
+  // one (unexpected-depth, written by walkCorpus before any bundle exists).
+  // An unscoped `WHERE file_path = ?` here would delete a walk anomaly that
+  // `recordAnomalies` wrote for the same path out from under it — measured:
+  // recordAnomalies(unexpected-depth) then loadSession(bundle) for the same
+  // path silently dropped the walk anomaly to 0. The rule is "delete only
+  // what you yourself write." `pruneMissingFiles` below intentionally does
+  // NOT use this statement — it deletes the file, so every kind of anomaly
+  // about it should go, walk-level included; see its own delete for why that
+  // one stays broad.
+  const deleteBundleAnomaliesForFile = db.prepare<[filePath: string, ...string[]]>(
+    `DELETE FROM anomalies WHERE file_path = ? AND kind NOT IN (${WALK_ANOMALY_KINDS.map(() => '?').join(', ')})`,
+  )
+
   /**
    * Resolves a project's row id, creating it on first sight. `projects` is
    * small (tens of rows across the whole corpus) so this is a point lookup
@@ -334,7 +372,7 @@ function createIngestApi(db: Database.Database): IngestApi {
     // rescan idempotent rather than duplicating — and because it is a single
     // transaction, a crash mid-load leaves the PREVIOUS scan's rows intact
     // rather than a half-written session.
-    loadSession(_runId: ScanRunId, bundle: SessionBundle): void {
+    loadSession(runId: ScanRunId, bundle: SessionBundle): void {
       const txn = db.transaction((): void => {
         const projectId = resolveProjectId(bundle.file.projectDir)
         const fileRow = selectFileIdByPath.get(bundle.file.path)
@@ -349,6 +387,46 @@ function createIngestApi(db: Database.Database): IngestApi {
         // inside the transaction so a crash mid-load cannot leave a file
         // flagged parsed with no session rows to show for it.
         markFileParsed.run(fileRow.id)
+
+        // Anomalies are keyed by file_path, not scan_run_id, and carry no FK —
+        // so unlike records/prompts/turns they do NOT cascade off deleteSession
+        // below. Deleting them here, in the SAME transaction, is what makes a
+        // rescan's anomaly count match a fresh scan's rather than accumulate
+        // every prior run's rows on top, and is safe to run even when this
+        // file produced zero anomalies last time — DELETE of no rows is a
+        // no-op. NARROWED to exclude walk-level kinds — see
+        // deleteBundleAnomaliesForFile's own comment for why an unscoped
+        // delete here silently destroys a walk anomaly for the same path.
+        // One consequence worth naming: a surviving anomaly row is always
+        // stamped with the scan_run_id of the MOST RECENT run that parsed
+        // its file, never an earlier one — so a future "what did run N find"
+        // query against `idx_anomalies_run` will not see history for runs
+        // that have since been superseded by a rescan of the same file.
+        deleteBundleAnomaliesForFile.run(bundle.file.path, ...WALK_ANOMALY_KINDS)
+
+        // Bundle anomalies are inserted HERE, in the same transaction as the
+        // delete above, rather than left to a separate
+        // IngestApi.recordAnomalies call — a prior version split delete and
+        // insert across two methods with an ordering contract enforced only
+        // by a doc comment, which a batching driver could violate. Today
+        // ADR-0003 measures one session per file, so the two anomaly sets
+        // (bundle-level here, walk-level in recordAnomalies) cannot collide
+        // on a path — but ADR-0003 states that as a MEASUREMENT, not a law,
+        // precisely because `duplicate-uuid` and `multiple-session-ids` exist
+        // as anomaly kinds for the day a future corpus breaks it. Folding the
+        // insert into this transaction makes delete-then-reinsert atomic per
+        // file the same way sessions already are below, so the ordering
+        // hazard stops existing rather than being documented against.
+        for (const anomaly of bundle.anomalies) {
+          insertAnomaly.run(
+            runId,
+            anomaly.file,
+            anomaly.line,
+            anomaly.kind,
+            anomaly.field,
+            anomaly.detail,
+          )
+        }
 
         // DELETE cascades to records/prompts/turns via ON DELETE CASCADE in
         // the schema; label_items/labels are NOT children of sessions, so a
@@ -415,10 +493,16 @@ function createIngestApi(db: Database.Database): IngestApi {
       txn()
     },
 
+    // For WALK-LEVEL anomalies only — ones with no owning SessionBundle, e.g.
+    // a file that fails to open at all. Anomalies that DO belong to a bundle
+    // are inserted by loadSession itself now, in the same delete-then-
+    // reinsert transaction as everything else in that file, which is what
+    // keeps a rescan idempotent without relying on call-order between two
+    // separate methods. Batched: a scan can surface thousands of anomalies
+    // (corrupt lines, unknown types) across 1.2GB, and un-batched inserts are
+    // the ~100x penalty this store exists to avoid — still true for this
+    // narrower caller.
     recordAnomalies(runId: ScanRunId, anomalies: readonly ScanAnomaly[]): void {
-      // Batched: a scan can surface thousands of anomalies (corrupt lines,
-      // unknown types) across 1.2GB, and un-batched inserts are the ~100x
-      // penalty this store exists to avoid.
       const txn = db.transaction((rows: readonly ScanAnomaly[]): void => {
         for (const anomaly of rows) {
           insertAnomaly.run(
@@ -527,6 +611,29 @@ function createQueryApi(db: Database.Database): QueryApi {
   )
   const deleteFile = db.prepare<[id: number]>('DELETE FROM files WHERE id = ?')
 
+  // Deliberately BROAD — unlike createIngestApi's deleteBundleAnomaliesForFile,
+  // this one is NOT narrowed to exclude WALK_ANOMALY_KINDS. The two look like
+  // near-duplicate DELETEs and are not: loadSession's version must spare
+  // anomalies it did not write, because the file it is reloading still
+  // exists. This one runs when the file is GONE — pruned from `presentPaths`
+  // — so every anomaly kind about it, walk-level included, should go too.
+  // Resist collapsing these into one statement later; the WHERE clauses
+  // differ for a reason tied to what each caller is doing, not by accident.
+  //
+  // Prepared again here rather than shared with createIngestApi's statement:
+  // `createIngestApi` and `createQueryApi` are separate closures with no
+  // shared scope, and a prepared statement is cheap enough per store (one
+  // process, one connection, opened once) that duplicating the `db.prepare`
+  // call is simpler than threading a value across factory functions for it.
+  // `files` DELETE cascades to sessions/records/prompts/turns (schema FKs),
+  // but anomalies.file_path carries no FK, so a pruned file's anomalies would
+  // otherwise survive the file that produced them — visible forever in
+  // corpusStats as anomalies attributed to a path `find` no longer sees.
+  // That is criterion 1's instrument drifting permanently.
+  const deleteAllAnomaliesForFile = db.prepare<[filePath: string]>(
+    'DELETE FROM anomalies WHERE file_path = ?',
+  )
+
   return {
     corpusStats(): CorpusStats {
       return computeCorpusStats(db)
@@ -581,13 +688,28 @@ function createQueryApi(db: Database.Database): QueryApi {
       // Read all file paths, diff in JS, delete by id inside one transaction.
       // The corpus tops out around 2,500 files, so a full scan here is cheap
       // and avoids building a dynamic NOT IN (...) with thousands of params.
+      // Correctness here assumes `presentPaths` is a COMPLETE walk, not a
+      // filtered one: inventory events fire for every file at every depth
+      // always (ADR-0004), and today nothing gates them. A future flag that
+      // gated inventory itself (unlike `--since`, which only gates parsing)
+      // would make this over-prune every file it skipped.
       const rows = selectFilesByPath.all()
       const toDelete = rows.filter((row) => !presentPaths.has(row.path))
 
-      const txn = db.transaction((ids: readonly number[]): void => {
-        for (const id of ids) deleteFile.run(id)
-      })
-      txn(toDelete.map((row) => row.id))
+      // Both id AND path travel into the transaction: `files` is deleted by
+      // id (its primary key), but anomalies has no FK to files and is keyed
+      // by path instead, so pruning a file without also deleting its
+      // anomalies by path would orphan them permanently — see
+      // deleteAllAnomaliesForFile's comment above.
+      const txn = db.transaction(
+        (toPrune: readonly { readonly id: number; readonly path: string }[]): void => {
+          for (const row of toPrune) {
+            deleteFile.run(row.id)
+            deleteAllAnomaliesForFile.run(row.path)
+          }
+        },
+      )
+      txn(toDelete)
 
       return toDelete.length
     },
@@ -621,6 +743,30 @@ function createQueryApi(db: Database.Database): QueryApi {
       }))
     },
   }
+}
+
+/**
+ * Every `AnomalyKind`, held at 0. `src/corpus/normalize.ts` keeps the same
+ * literal under the name `ZERO_ANOMALY_COUNTS` for the same reason — GROUP BY
+ * only returns rows for kinds that actually fired, so seeding from an empty
+ * `{}` leaves `stats.anomalyCounts[kind]` `undefined` for every kind absent
+ * from THIS run, not 0. `src/domain/` is frozen (ADR-0004) and does not export
+ * this array, and `db.ts` must not import from `corpus/` (store cannot depend
+ * on corpus — wrong direction), so it is duplicated here rather than shared.
+ * The `Readonly<Record<AnomalyKind, number>>` annotation is what makes the
+ * duplication safe: a tenth `AnomalyKind` added to the union fails `tsc` on
+ * this literal instead of silently returning `undefined` at runtime.
+ */
+const ZERO_ANOMALY_COUNTS: Readonly<Record<AnomalyKind, number>> = {
+  'corrupt-line': 0,
+  'unknown-record-type': 0,
+  'schema-mismatch': 0,
+  'missing-leaf': 0,
+  'orphan-record': 0,
+  cycle: 0,
+  'duplicate-uuid': 0,
+  'unexpected-depth': 0,
+  'multiple-session-ids': 0,
 }
 
 /** Isolated for readability — `corpusStats` aggregates across most of the schema. */
@@ -700,7 +846,7 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
       'SELECT kind, count(*) AS c FROM anomalies GROUP BY kind',
     )
     .all()
-  const anomalyCounts = {} as Record<AnomalyKind, number>
+  const anomalyCounts: Record<AnomalyKind, number> = { ...ZERO_ANOMALY_COUNTS }
   for (const row of anomalyRows) anomalyCounts[row.kind] = row.c
 
   const rejectionRows = db
@@ -940,10 +1086,15 @@ export const openStore: OpenStore = (options: StoreOptions): Store => {
     labels: createLabelApi(db),
     revisions: createRevisionStore(db),
 
+    // A second close() is a NO-OP, not an error. The CLI owns the store's
+    // lifetime through one try/finally: if the try body throws, close() runs
+    // FROM the finally while that exception is in flight, and a throw here
+    // would REPLACE it — turning a diagnosable io-failure into a misleading
+    // store-corruption that points at the wrong thing entirely. `closed`
+    // makes the second call cheap to detect without asking better-sqlite3,
+    // whose own `.close()` already tolerates being called twice.
     close(): void {
-      if (closed) {
-        throw new FatalError('store-corruption', 'close() called on an already-closed store')
-      }
+      if (closed) return
       closed = true
       db.close()
     },
