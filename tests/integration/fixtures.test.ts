@@ -62,9 +62,10 @@ describe('fixtures/corpus — every fixture parses as designed', () => {
       (l) => l.outcome === 'ok' && l.parsed.kind === 'user',
     ) as Extract<ParsedLine, { outcome: 'ok' }>[]
     // 11 measured combinations from the table, plus the tool-result-as-user
-    // record, plus the constructed non-human-origin discriminator = 12 user
-    // lines total (see the fixture's own note for the full accounting).
-    expect(userLines).toHaveLength(12)
+    // record, plus the two constructed discriminators (typed/non-human-origin,
+    // and human-origin/array-no-text) = 13 user lines total (see the fixture's
+    // own note for the full accounting).
+    expect(userLines).toHaveLength(13)
 
     const humanTexts = userLines
       .map((l) => (l.parsed.kind === 'user' ? l.parsed.record : null))
@@ -80,11 +81,40 @@ describe('fixtures/corpus — every fixture parses as designed', () => {
 
     // typed/human/string, suggestion_accepted/human/string, queued/human/string,
     // typed/human/array+text — the four accepted rows from the filter table.
+    // The image-only human-origin row (the third constructed discriminator)
+    // is deliberately NOT among these: it must be rejected, checked below.
     expect(humanTexts).toHaveLength(4)
     expect(humanTexts).toContain('refactor this module')
     expect(humanTexts).toContain('yes, do that')
     expect(humanTexts).toContain('and then run the tests')
     expect(humanTexts).toContain('can you extract the content from this image?')
+  })
+
+  it('filter-table.jsonl: human origin + array with no text block is rejected, not accepted', () => {
+    const lines = parseFixture('filter-table.jsonl')
+    const imageOnly = lines.find(
+      (l) =>
+        l.outcome === 'ok' &&
+        l.parsed.kind === 'user' &&
+        l.parsed.record.uuid === '00000000-0000-4000-8000-00000000000d',
+    )
+    expect(imageOnly).toBeDefined()
+    if (imageOnly?.outcome === 'ok' && imageOnly.parsed.kind === 'user') {
+      const record = imageOnly.parsed.record
+      expect(record.origin?.kind).toBe('human')
+      expect(record.promptSource).toBe('typed')
+      // The three-way AND's first two clauses both pass here. Only the third
+      // — non-empty extracted text — fails: the array carries an image block
+      // and no text block, so extractText returns null and humanPromptText
+      // must return null too, not fall back to treating array-content-under-
+      // human-origin as automatically human.
+      const text = humanPromptText({
+        promptSource: record.promptSource,
+        originKind: record.origin?.kind,
+        content: record.message.content,
+      })
+      expect(text).toBeNull()
+    }
   })
 
   it('unknown-type.jsonl: an unrecognized type parses as ok/unknown-type, never a rejection', () => {
@@ -131,6 +161,125 @@ describe('fixtures/corpus — every fixture parses as designed', () => {
       (l) => l.outcome === 'ok' && (l.parsed.kind === 'user' || l.parsed.kind === 'assistant'),
     )
     expect(uuidBearing.length).toBeGreaterThan(0)
+  })
+
+  it('unresolvable-leaf.jsonl: a leafUuid that resolves to nothing is fallback rule 2, not rule 3', () => {
+    const lines = parseFixture('unresolvable-leaf.jsonl')
+    expectFixtureNote(lines)
+
+    const lastPrompts = lines.filter((l) => l.outcome === 'ok' && l.parsed.kind === 'last-prompt')
+    expect(lastPrompts).toHaveLength(1)
+    const [lastPrompt] = lastPrompts
+    const danglingLeaf =
+      lastPrompt?.outcome === 'ok' && lastPrompt.parsed.kind === 'last-prompt'
+        ? lastPrompt.parsed.record.leafUuid
+        : null
+    expect(danglingLeaf).toBe('00000000-0000-4000-8000-0000000000ee')
+
+    const uuidBearing = lines.filter(
+      (l) => l.outcome === 'ok' && (l.parsed.kind === 'user' || l.parsed.kind === 'assistant'),
+    ) as Extract<ParsedLine, { outcome: 'ok' }>[]
+    // The dangling leafUuid must not match any uuid-bearing record in the
+    // file — that is what makes this rule 2 (unresolvable leafUuid) and not
+    // rule 3 (no last-prompt record at all, covered by no-last-prompt.jsonl).
+    const uuids = uuidBearing.map((l) =>
+      l.parsed.kind === 'user' || l.parsed.kind === 'assistant' ? l.parsed.record.uuid : null,
+    )
+    expect(uuids).not.toContain(danglingLeaf)
+    expect(uuidBearing).toHaveLength(3) // a non-trivial fallback answer, not a single-record file
+
+    // Phase 2 (normalize.ts, ateam-ktc.2) is what actually applies fallback
+    // rule 2: fall back to rule 3 (latest-timestamp uuid-bearing record) and
+    // record a missing-leaf anomaly, once per file. The schema layer only
+    // proves this file parses cleanly and that the fixture's dangling
+    // leafUuid and non-trivial timestamp ordering are real — it has no
+    // concept of "leaf" or "anomaly" at all.
+    const timestamps = uuidBearing.map((l) =>
+      l.parsed.kind === 'user' || l.parsed.kind === 'assistant' ? l.parsed.record.timestamp : null,
+    )
+    const latest = [...timestamps].sort().at(-1)
+    const latestRecord = uuidBearing.find(
+      (l) =>
+        (l.parsed.kind === 'user' || l.parsed.kind === 'assistant') &&
+        l.parsed.record.timestamp === latest,
+    )
+    // The latest-timestamp record must not be the last uuid-bearing record in
+    // file order, so a lazy "take the last line" implementation of the
+    // fallback gets the wrong leaf instead of accidentally the right one.
+    expect(
+      latestRecord?.parsed.kind === 'user' || latestRecord?.parsed.kind === 'assistant'
+        ? latestRecord.parsed.record.uuid
+        : null,
+    ).toBe('00000000-0000-4000-8000-000000000702')
+    expect(uuidBearing.at(-1)?.parsed.kind === 'user' ? uuidBearing.at(-1) : null).not.toBe(
+      latestRecord,
+    )
+  })
+
+  it('duplicate-uuid.jsonl: the same uuid appears three times; each parses independently at the schema layer', () => {
+    const lines = parseFixture('duplicate-uuid.jsonl')
+    expectFixtureNote(lines)
+
+    const users = lines.filter((l) => l.outcome === 'ok' && l.parsed.kind === 'user') as Extract<
+      ParsedLine,
+      { outcome: 'ok' }
+    >[]
+    // Four user records total: the root plus three occurrences of the same
+    // duplicated uuid. The schema validates each record independently and has
+    // no notion of cross-record uniqueness, so all four parse as ok/user —
+    // exactly like orphan-and-cycle.jsonl, detecting the duplicate is a
+    // normalizer concern (Phase 2, ateam-ktc.2), not a schema one.
+    expect(users).toHaveLength(4)
+
+    const duplicated = users.filter(
+      (l) =>
+        l.parsed.kind === 'user' && l.parsed.record.uuid === '00000000-0000-4000-8000-000000000802',
+    )
+    expect(duplicated).toHaveLength(3)
+
+    // KEEP-FIRST is observable here: each occurrence carries distinguishable
+    // content, so a Phase 2 test can assert the FIRST occurrence's text is
+    // what a deduped store ends up with.
+    const texts = duplicated.map((l) =>
+      l.parsed.kind === 'user' ? l.parsed.record.message.content : null,
+    )
+    expect(texts[0]).toBe('first occurrence — this is the one that must survive KEEP-FIRST')
+    expect(texts[1]).toBe(
+      'second occurrence — must be reported as a duplicate-uuid anomaly, not kept',
+    )
+    expect(texts[2]).toBe('third occurrence — a second duplicate-uuid anomaly')
+
+    // Phase 2's normalizer must emit exactly TWO duplicate-uuid anomalies for
+    // this file (ADR-0003 addendum: "once per occurrence after the first") and
+    // keep only the first occurrence's record — never let a raw second/third
+    // insert reach records.uuid, a primary key, where it would throw instead
+    // of degrading to a ScanAnomaly.
+  })
+
+  it('multiple-session-ids.jsonl: a file whose records disagree on sessionId parses at the schema layer', () => {
+    const lines = parseFixture('multiple-session-ids.jsonl')
+    expectFixtureNote(lines)
+
+    const users = lines.filter((l) => l.outcome === 'ok' && l.parsed.kind === 'user') as Extract<
+      ParsedLine,
+      { outcome: 'ok' }
+    >[]
+    expect(users).toHaveLength(2)
+
+    const sessionIds = new Set(
+      users.map((l) => (l.parsed.kind === 'user' ? l.parsed.record.sessionId : null)),
+    )
+    // Two distinct sessionId values in one file — the schema validates each
+    // record's sessionId independently and has no cross-record session
+    // concept, so this parses cleanly even though it is a corpus invariant
+    // violation (ADR-0003 addendum: every file in the full corpus carries
+    // exactly one sessionId; this fixture exercises a case never observed).
+    expect(sessionIds.size).toBe(2)
+    expect(sessionIds).toEqual(new Set(['s-alpha', 's-beta']))
+
+    // Phase 2's normalizer must emit exactly ONE multiple-session-ids anomaly
+    // for this file (ADR-0003 addendum: "once per file", a property of the
+    // session, not of any one record) — not once per off-session record.
   })
 
   it('malformed-line.jsonl: the bad line is json-error; parsing continues after it', () => {
@@ -233,7 +382,14 @@ describe('fixtures/corpus — every fixture parses as designed', () => {
     // under /home/fixture — enforced mechanically by `pnpm guard`, checked
     // here too so a schema/fixture regression fails the unit suite, not just
     // the pre-commit hook.
-    for (const name of ['orphan-and-cycle.jsonl', 'hostile-input.jsonl', 'filter-table.jsonl']) {
+    for (const name of [
+      'orphan-and-cycle.jsonl',
+      'hostile-input.jsonl',
+      'filter-table.jsonl',
+      'unresolvable-leaf.jsonl',
+      'duplicate-uuid.jsonl',
+      'multiple-session-ids.jsonl',
+    ]) {
       const raw = readFixture('corpus', name)
       const uuids =
         raw.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? []
