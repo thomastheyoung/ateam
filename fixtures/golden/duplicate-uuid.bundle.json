@@ -1,0 +1,88 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 2540,
+    "path": "fixtures/corpus/duplicate-uuid.jsonl"
+  },
+  "sessionId": "s-dup",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000802",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000801",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000802",
+      "parentUuid": "00000000-0000-4000-8000-000000000801",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000801",
+      "sessionId": "s-dup",
+      "projectDir": "fixtures-corpus",
+      "text": "root prompt",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000802",
+      "sessionId": "s-dup",
+      "projectDir": "fixtures-corpus",
+      "text": "first occurrence — this is the one that must survive KEEP-FIRST",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/duplicate-uuid.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "duplicate-uuid",
+      "file": "fixtures/corpus/duplicate-uuid.jsonl",
+      "line": 4,
+      "field": "uuid",
+      "detail": "uuid 00000000-0000-4000-8000-000000000802 first seen at line 3, duplicated at line 4"
+    },
+    {
+      "kind": "duplicate-uuid",
+      "file": "fixtures/corpus/duplicate-uuid.jsonl",
+      "line": 5,
+      "field": "uuid",
+      "detail": "uuid 00000000-0000-4000-8000-000000000802 first seen at line 3, duplicated at line 5"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 1252,
+    "path": "fixtures/corpus/malformed-line.jsonl"
+  },
+  "sessionId": "s-malformed",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000402",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000401",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000402",
+      "parentUuid": "00000000-0000-4000-8000-000000000401",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000401",
+      "sessionId": "s-malformed",
+      "projectDir": "fixtures-corpus",
+      "text": "before the bad line",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000402",
+      "sessionId": "s-malformed",
+      "projectDir": "fixtures-corpus",
+      "text": "after the bad line — must still parse",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/malformed-line.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "corrupt-line",
+      "file": "fixtures/corpus/malformed-line.jsonl",
+      "line": 3,
+      "field": null,
+      "detail": "Unexpected token 'h', \"this is not\"... is not valid JSON"
+    }
+  ]
+}

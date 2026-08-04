@@ -1,0 +1,73 @@
+{
+  "file": {
+    "projectDir": "-home-fixture-proj",
+    "depth": 3,
+    "kind": "subagent",
+    "parentSessionId": "s-depth",
+    "sizeBytes": 1396,
+    "path": "fixtures/corpus/nested-depths/-home-fixture-proj/s-depth/subagents/agent-outer.jsonl"
+  },
+  "sessionId": "s-depth",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000801",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000801",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": true,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000802",
+      "parentUuid": "00000000-0000-4000-8000-000000000801",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": true,
+      "onFinalPath": false
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000801",
+      "sessionId": "s-depth",
+      "projectDir": "-home-fixture-proj",
+      "text": "TRIPWIRE-SUBAGENT-PROMPT",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": true,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000802",
+      "sessionId": "s-depth",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 3,
+        "output": 7,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:01.000Z"
+    }
+  ],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/nested-depths/-home-fixture-proj/s-depth/subagents/agent-outer.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    }
+  ]
+}

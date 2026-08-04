@@ -1,6 +1,7 @@
 import {
   asRecordUuid,
   asSessionId,
+  type AnomalyKind,
   type CorpusFile,
   type ProjectDir,
   type Prompt,
@@ -8,12 +9,15 @@ import {
   type RecordSkeleton,
   type RecordUuid,
   type ScanAnomaly,
+  type ScanEvent,
+  type ScanOptions,
+  type ScanSummary,
   type SessionBundle,
   type SessionId,
   type TokenUsage,
   type Turn,
 } from '../domain/index.ts'
-import { invariant } from '../domain/errors.ts'
+import { FatalError, invariant } from '../domain/errors.ts'
 import { extractText, humanPromptText, toPromptSource } from './text.ts'
 import { splitLines, type Line } from './lines.ts'
 import {
@@ -24,6 +28,8 @@ import {
   type AssistantRecord,
 } from './schema.ts'
 import { reconstructTree, type TreeNode } from './tree.ts'
+import { listDir, readFileBytes } from './fs.ts'
+import { walkCorpus } from './walk.ts'
 
 /**
  * `normalizeLine` + `normalizeFile`: the corpus/store seam.
@@ -733,4 +739,417 @@ export function normalizeFile(file: CorpusFile, bytes: Buffer): SessionBundle {
 function sessionIdFromPath(path: string): string {
   const base = path.split('/').at(-1) ?? path
   return base.endsWith('.jsonl') ? base.slice(0, -'.jsonl'.length) : base
+}
+
+// ---------------------------------------------------------------------------
+// scanCorpus
+// ---------------------------------------------------------------------------
+
+/**
+ * Every `AnomalyKind`, so `ScanSummary.anomalyCounts` can be seeded with all
+ * of them at 0 rather than only the kinds a given scan happened to produce.
+ * `domain/corpus.ts` is frozen (ADR-0004) and exports no such array, so it is
+ * kept here, next to the one function that needs it. `Record<AnomalyKind, 0>`
+ * below makes the compiler — not a runtime assertion — catch a future kind
+ * added to the union without a matching entry here.
+ */
+const ZERO_ANOMALY_COUNTS: Readonly<Record<AnomalyKind, number>> = {
+  'corrupt-line': 0,
+  'unknown-record-type': 0,
+  'schema-mismatch': 0,
+  'missing-leaf': 0,
+  'orphan-record': 0,
+  cycle: 0,
+  'duplicate-uuid': 0,
+  'unexpected-depth': 0,
+  'multiple-session-ids': 0,
+}
+
+/** Mutable accumulator behind `ScanSummary` — built up over the whole scan, frozen once at `done`. */
+interface SummaryAcc {
+  filesSeen: number
+  filesParsed: number
+  filesSkipped: number
+  filesByDepth: Record<number, number>
+  sessions: number
+  projects: Set<ProjectDir>
+  humanPrompts: number
+  totalUserRecords: number
+  unknownTypeCounts: Record<string, number>
+  anomalyCounts: Record<AnomalyKind, number>
+}
+
+function newSummaryAcc(): SummaryAcc {
+  return {
+    filesSeen: 0,
+    filesParsed: 0,
+    filesSkipped: 0,
+    filesByDepth: {},
+    sessions: 0,
+    projects: new Set(),
+    humanPrompts: 0,
+    totalUserRecords: 0,
+    unknownTypeCounts: {},
+    anomalyCounts: { ...ZERO_ANOMALY_COUNTS },
+  }
+}
+
+function tallyInventory(acc: SummaryAcc, file: CorpusFile): void {
+  acc.filesSeen += 1
+  acc.filesByDepth[file.depth] = (acc.filesByDepth[file.depth] ?? 0) + 1
+  acc.projects.add(file.projectDir)
+}
+
+function tallyAnomaly(acc: SummaryAcc, kind: AnomalyKind): void {
+  acc.anomalyCounts[kind] += 1
+}
+
+/** Folds one parsed `SessionBundle` into the running summary. */
+function tallySession(acc: SummaryAcc, bundle: SessionBundle): void {
+  acc.filesParsed += 1
+  acc.sessions += 1
+  // `bundle.file.projectDir` is already counted by `tallyInventory` — every
+  // parsed file was inventoried first (event-ordering guarantee below) — so
+  // this is a no-op re-add to the same Set, not a second project.
+  acc.projects.add(bundle.file.projectDir)
+
+  for (const prompt of bundle.prompts) {
+    acc.totalUserRecords += 1
+    if (prompt.isHuman) acc.humanPrompts += 1
+  }
+  for (const [type, count] of Object.entries(bundle.unknownTypeCounts)) {
+    acc.unknownTypeCounts[type] = (acc.unknownTypeCounts[type] ?? 0) + count
+  }
+  for (const anomaly of bundle.anomalies) {
+    tallyAnomaly(acc, anomaly.kind)
+  }
+}
+
+function finalizeSummary(acc: SummaryAcc, elapsedMs: number): ScanSummary {
+  return {
+    filesSeen: acc.filesSeen,
+    filesParsed: acc.filesParsed,
+    filesSkipped: acc.filesSkipped,
+    filesByDepth: acc.filesByDepth,
+    sessions: acc.sessions,
+    projects: acc.projects.size,
+    humanPrompts: acc.humanPrompts,
+    totalUserRecords: acc.totalUserRecords,
+    unknownTypeCounts: acc.unknownTypeCounts,
+    anomalyCounts: acc.anomalyCounts,
+    elapsedMs,
+  }
+}
+
+/**
+ * Decides whether `opts.parseSubagents` and `opts.since` together mean a file
+ * gets its body read and normalized, as opposed to inventoried only.
+ *
+ * Depth gating: depth 1 (`kind: 'session'`) always parses; depths 3/5
+ * (`kind: 'subagent'`) parse only when the caller opted in. This mirrors the
+ * spec's `--full` flag one level down — `scanCorpus` takes the already-
+ * resolved boolean, not the flag itself, so it has no CLI concept to know
+ * about.
+ *
+ * `since` filtering: `CorpusFile` carries no parse-time information (no
+ * lines have been read yet), so `mtimeMs` — the file's last-modified time —
+ * is the only signal available before `readFileBytes` runs, and is what this
+ * checks against. This is deliberately mtime, not the timestamps inside the
+ * transcript: Claude Code appends to session files, so a session started
+ * before `since` but still active after it has an mtime past the cutoff and
+ * is correctly included; a session that was already finished and untouched
+ * is correctly excluded without opening it. A record-timestamp filter would
+ * require parsing the file to decide whether to parse it.
+ *
+ * A file that fails this check is SKIPPED, not omitted: it was already
+ * inventoried (event ordering below), and `filesSkipped` counts it. Nothing
+ * downstream can tell "skipped because of depth" from "skipped because of
+ * `since`" except by cross-referencing `filesByDepth`, which is accepted
+ * because `ScanSummary` has no per-reason skip breakdown to give it and the
+ * spec does not ask for one.
+ */
+function shouldParse(file: CorpusFile, opts: ScanOptions): boolean {
+  if (file.kind === 'subagent' && !opts.parseSubagents) return false
+  if (opts.since !== undefined) {
+    const sinceMs = Date.parse(opts.since)
+    // An unparseable `since` is a caller bug (bad CLI argument), not corpus
+    // data — `Date.parse` returns NaN, and NaN comparisons are always false,
+    // which would silently parse nothing. Fail loudly instead: this is Zone 2
+    // (our input), not Zone 1 (corpus content).
+    invariant(
+      !Number.isNaN(sinceMs),
+      `scanCorpus: opts.since is not a valid ISO date: ${opts.since}`,
+    )
+    if (file.mtimeMs < sinceMs) return false
+  }
+  return true
+}
+
+/**
+ * One unit of the bounded pool's work: read and normalize a single file, or
+ * report why it could not be.
+ *
+ * Kept as a discriminated result rather than letting `normalizeFile` or
+ * `readFileBytes` throw for corpus problems, per this module's Zone 1
+ * contract. The one exception is a file that vanishes between `walkCorpus`
+ * listing it and this call opening it — see the `vanished` case below, which
+ * is the sole path by which `scanCorpus` can propagate `FatalError`.
+ */
+type ParseOutcome =
+  { readonly kind: 'parsed'; readonly bundle: SessionBundle } | { readonly kind: 'vanished' }
+
+/**
+ * Reads and normalizes one file. ENOENT here means the file existed when
+ * `walkCorpus` listed it (synchronously, at scan start) and was deleted or
+ * moved before this async task reached it — Claude Code compacting or
+ * pruning its own transcripts while a 1.2GB scan is still in flight is a real
+ * timing window, not a hypothetical.
+ *
+ * DECISION: this is corpus data being surprising (the file's mere existence
+ * changed underfoot), so it is Zone 1 — an anomaly the caller sees via
+ * `filesSkipped`/`filesParsed` disagreeing with `filesSeen`, NOT a thrown
+ * `FatalError`. `walk.ts`'s ENOENT/ENOTDIR handling during directory listing
+ * sets the precedent this mirrors: a listing race is corpus behavior, an
+ * access race (EACCES, EIO) is our own failure and still propagates, exactly
+ * as `readFileBytes`/`fs.ts` would raise it (an uncaught `NodeJS.ErrnoException`,
+ * which bubbles out of the pool and fails the scan — deliberately, since
+ * `walk.ts`'s doc comment on EACCES applies here too: swallowing it risks the
+ * same silent undercount criterion 1 guards against, and readable-but-gone is
+ * the one race actually observed by scanning a live, mutating corpus).
+ */
+function readAndNormalize(file: CorpusFile): ParseOutcome {
+  let bytes: Buffer
+  try {
+    bytes = readFileBytes(file.path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'vanished' }
+    throw error
+  }
+  return { kind: 'parsed', bundle: normalizeFile(file, bytes) }
+}
+
+/**
+ * The corpus/CLI seam: walks, parses, and filters an entire corpus tree as an
+ * async event stream.
+ *
+ * SIGNATURE NOTE — divergence from the spec, intentional: `docs/specs/
+ * m0-corpus-seed-fingerprint.md` writes this as `AsyncIterable<Session>`, but
+ * that sentence predates the ADR-0004 domain freeze, which pinned `ScanEvent`
+ * (inventory / session / done) as the actual seam. `AsyncGenerator`, not
+ * `AsyncIterable`, so `finally`-block cleanup (the `done` guarantee below)
+ * runs on an early consumer `break`, which `AsyncIterable` alone cannot
+ * express. DO NOT "fix" this back to the spec's literal type — the frozen
+ * union supersedes it.
+ *
+ * EVENT ORDERING (part of the contract, not an implementation accident): every
+ * `inventory` event for every file at every depth is emitted BEFORE any
+ * `session` event, because `walkCorpus` is synchronous and returns its full
+ * file list up front, so the driver's first act is a plain loop over it. This
+ * is what lets `store/db.ts`'s `loadSession` assume `recordInventory` already
+ * ran for a file — it throws `FatalError('invariant-violation')` otherwise —
+ * STREAM-WIDE rather than per-file: a caller can pump every `inventory` event
+ * into `recordInventory` first and only then start handling `session` events,
+ * with no need to interleave or track which files have been seen.
+ *
+ * SESSION ORDER IS COMPLETION ORDER, NOT FILE ORDER — also part of the
+ * contract, not a bug. The bounded pool below yields each bundle as soon as
+ * its parse finishes, and parse time varies with file size, so a 26MB file
+ * queued first can finish after ten small ones queued after it. Nothing
+ * downstream depends on scan order: `QueryApi.prompts` (store/types.ts)
+ * documents `ORDER BY session_id, uuid` as ITS OWN contract, independent of
+ * insertion order. Serializing this loop to force file-order `session` events
+ * would only slow the scan to buy an ordering property no consumer reads. If
+ * you are tempted to "fix" this, the fix is a bug.
+ *
+ * BOUNDED POOL, NOT `mapWithConcurrency`: that helper (`walk.ts`) collects
+ * into `R[]` via `Readable.map`, which for ~2,580 files would hold every
+ * `SessionBundle` in memory before yielding the first one — exactly the
+ * eager-materialization this generator exists to avoid. Instead this hand-
+ * rolls a pool: an in-flight `Map<token, Promise<ParseOutcome>>` capped at
+ * `opts.concurrency` entries, using `Promise.race` to discover whichever
+ * finishes first, removing it, and starting the next queued file. Peak
+ * resident memory is bounded by `concurrency` in-flight bundles plus
+ * `concurrency` read buffers, not by corpus size.
+ *
+ * WALK ANOMALIES (`unexpected-depth`, from `walkCorpus` itself) belong to no
+ * session — they are properties of a path, discovered before any file is
+ * opened. DECISION: they are folded directly into `ScanSummary.anomalyCounts`
+ * rather than attached to a `SessionBundle` or given their own `ScanEvent`
+ * variant. The frozen `ScanEvent` union (domain/corpus.ts) has no bare-
+ * anomaly event kind, so inventing one here would mean widening a frozen
+ * contract from inside its own implementation; folding into the summary is
+ * the one placement available without doing that, and it satisfies the actual
+ * requirement — `corpus stats` can still report every anomaly kind's count —
+ * without a file to (mis)attribute them to.
+ *
+ * THROWS: nothing for corpus data (Zone 1). The only propagating throw is
+ * `FatalError('io-failure')` surfacing out of `walkCorpus` (a directory
+ * became unreadable) or a non-ENOENT/ENOTDIR error out of `fs.ts` (the same
+ * access-failure class `walk.ts` already treats as fatal) — see
+ * `readAndNormalize`'s doc comment for the ENOENT exception to that rule.
+ */
+export async function* scanCorpus(opts: ScanOptions): AsyncGenerator<ScanEvent, void, undefined> {
+  const startedAt = Date.now()
+  const acc = newSummaryAcc()
+  // Set by the catch below so the finally can tell an abort from a normal
+  // return or a consumer break. See the catch for why an abort must not also
+  // yield a `done`.
+  let aborted = false
+
+  try {
+    // A ROOT that does not exist is a caller bug, not a corpus surprise, and
+    // the two are indistinguishable downstream without this check. `walkCorpus`
+    // catches ENOENT/ENOTDIR and returns silently — correct for a subdirectory
+    // that vanished mid-walk, which is a real race against a live corpus, but
+    // applied to the root it means "the path you handed me is not there" and
+    // produces a clean, empty, exit-0 scan reporting `filesSeen: 0`.
+    //
+    // Phase 3.1 wires `--source <path>`. A typo, an unexpanded `~`, or a wrong
+    // default would report "scan complete: 0 files" and succeed. `walk.ts`
+    // already argues that swallowing an unreadable subtree is unacceptable
+    // because it is "a silent undercount whose only symptom is a mismatch with
+    // no cause attached" — at the root that undercount is total. Zone 2.
+    //
+    // An empty-but-existing root stays a clean scan of zero files, which is a
+    // legitimate answer and must not be confused with this.
+    //
+    // Wrapped rather than left to propagate: `listDir` surfaces a raw Node
+    // `Error` with a `code`, and a raw error escaping this module bypasses the
+    // two-zone strategy the same way the FK bug bypassed it one layer down.
+    // `io-failure` is the code `walk.ts` already uses for exactly this class.
+    try {
+      listDir(opts.root)
+    } catch (error) {
+      throw new FatalError('io-failure', `corpus root is not a readable directory: ${opts.root}`, {
+        cause: error,
+      })
+    }
+
+    const { files, anomalies: walkAnomalies } = walkCorpus(opts.root)
+
+    // Walk anomalies first: they are known before any file is opened, and
+    // tallying them here rather than interleaved with per-file work keeps
+    // this loop's only job "emit inventory, decide skip vs parse".
+    for (const anomaly of walkAnomalies) {
+      tallyAnomaly(acc, anomaly.kind)
+    }
+
+    // Phase 1: ALL inventory, unconditionally, before any parsing starts —
+    // see the event-ordering contract in the doc comment above.
+    const toParse: CorpusFile[] = []
+    for (const file of files) {
+      tallyInventory(acc, file)
+      yield { kind: 'inventory', file }
+      if (shouldParse(file, opts)) {
+        toParse.push(file)
+      } else {
+        acc.filesSkipped += 1
+      }
+    }
+
+    // Phase 2: bounded-concurrency parse. `nextIndex` is the cursor into
+    // `toParse`; the pool holds at most `opts.concurrency` in-flight promises
+    // at any time, each tagged with a token so the settled one can be found
+    // and removed from `inFlight` after `Promise.race` resolves (a Promise is
+    // not otherwise identifiable once several are racing).
+    let nextIndex = 0
+    const inFlight = new Map<
+      number,
+      Promise<{ readonly token: number; readonly outcome: ParseOutcome }>
+    >()
+
+    function launch(token: number, file: CorpusFile): void {
+      // `readAndNormalize` is synchronous (whole-buffer `readFileBytes` plus
+      // pure `normalizeFile`), but it is wrapped in `Promise.resolve` so its
+      // work happens on a microtask rather than blocking the event loop
+      // between `yield`s, and so a synchronous throw becomes a rejection this
+      // pool's `Promise.race` can observe the same way as any other failure.
+      const promise = Promise.resolve()
+        .then(() => readAndNormalize(file))
+        .then((outcome) => ({ token, outcome }))
+      inFlight.set(token, promise)
+    }
+
+    const concurrency = Math.max(1, opts.concurrency)
+    while (nextIndex < toParse.length && inFlight.size < concurrency) {
+      const file = toParse[nextIndex]
+      invariant(file !== undefined, 'scanCorpus: toParse index out of range while filling pool')
+      launch(nextIndex, file)
+      nextIndex += 1
+    }
+
+    while (inFlight.size > 0) {
+      const { token, outcome } = await Promise.race(inFlight.values())
+      inFlight.delete(token)
+
+      // REFILL BEFORE YIELDING, and the order is the whole point of the pool.
+      // A generator suspends at `yield` until the consumer calls `next()`
+      // again, and the consumer this is built for — Phase 3.1's CLI — spends
+      // that suspension inside `loadSession`, a synchronous better-sqlite3
+      // transaction. Refilling after the yield leaves the slot just vacated
+      // empty for exactly that window, so the scan degenerates to strict
+      // alternation: read one file, wait for the write, read one file.
+      // Measured that way with a 2ms consumer, `concurrency: 8` started 8
+      // reads and then exactly one per tick — the setting bought nothing past
+      // the first burst.
+      //
+      // Peak memory is unaffected: an entry was just deleted, so `inFlight`
+      // still never exceeds `opts.concurrency`. What the ordering buys is
+      // pipelining, which is the actual win here — `readFileBytes` is
+      // synchronous, so concurrency is not parallel I/O but having the next
+      // files already read and normalized while the consumer writes this one.
+      if (nextIndex < toParse.length) {
+        const file = toParse[nextIndex]
+        invariant(file !== undefined, 'scanCorpus: toParse index out of range while refilling pool')
+        launch(nextIndex, file)
+        nextIndex += 1
+      }
+
+      if (outcome.kind === 'parsed') {
+        tallySession(acc, outcome.bundle)
+        yield { kind: 'session', bundle: outcome.bundle }
+      } else {
+        // Vanished between walk and read: already inventoried, never parsed.
+        // Counting it as skipped (not a silent drop) keeps
+        // `filesSeen = filesParsed + filesSkipped` an invariant a consumer can
+        // rely on.
+        acc.filesSkipped += 1
+      }
+    }
+  } catch (error) {
+    // An abort must NOT also report success. A `finally` that yields runs
+    // while an exception is propagating, and the consumer receives that value
+    // BEFORE the throw reaches it — so a `for await` doing the obvious thing,
+    // `if (event.kind === 'done') store.finishRun(runId, event.summary)`,
+    // would commit a scan record and only then blow up. The summary it
+    // committed describes a scan that did not happen: with an EACCES on file
+    // 3 of 10 the tallies read `filesSeen: 10, filesParsed: 2, filesSkipped:
+    // 0`, violating this module's own stated `seen = parsed + skipped`
+    // invariant, because the other eight were abandoned in flight and nothing
+    // in `ScanSummary` can say so.
+    //
+    // Suppressing `done` is the correct half of the contract to drop. The
+    // throw is already the signal, and a consumer that never sees `done`
+    // cannot commit a false summary — whereas widening `ScanSummary` with a
+    // completeness flag would change a frozen ADR-0004 type to encode
+    // something the exception already conveys.
+    aborted = true
+    throw error
+  } finally {
+    // Exactly once, last, on every path EXCEPT an abort (see the catch above).
+    // A `finally` block around a generator body runs on normal return and on
+    // externally-triggered `.return()` — which is what `break` calls — so
+    // this is the one place a single `done` is guaranteed regardless of
+    // consumer behavior.
+    //
+    // Note that a `for await` consumer cannot observe the value yielded here
+    // when it `break`s: the loop has already committed to exiting, and
+    // discards what `.return()` surfaces. That is JS semantics, not a defect;
+    // driving the generator with an explicit `.return()` does see it, which
+    // is how `corpus-scan.test.ts` proves this fires.
+    if (!aborted) {
+      yield { kind: 'done', summary: finalizeSummary(acc, Date.now() - startedAt) }
+    }
+  }
 }

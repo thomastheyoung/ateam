@@ -1,0 +1,316 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 6323,
+    "path": "fixtures/corpus/filter-table.jsonl"
+  },
+  "sessionId": "s-filter",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-00000000000d",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "parentUuid": "00000000-0000-4000-8000-000000000001",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "parentUuid": "00000000-0000-4000-8000-000000000002",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "parentUuid": "00000000-0000-4000-8000-000000000003",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:03.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000005",
+      "parentUuid": "00000000-0000-4000-8000-000000000004",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:04.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000006",
+      "parentUuid": "00000000-0000-4000-8000-000000000005",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:05.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000007",
+      "parentUuid": "00000000-0000-4000-8000-000000000006",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:06.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000008",
+      "parentUuid": "00000000-0000-4000-8000-000000000007",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:07.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000009",
+      "parentUuid": "00000000-0000-4000-8000-000000000008",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:08.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000a",
+      "parentUuid": "00000000-0000-4000-8000-000000000009",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:09.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000b",
+      "parentUuid": "00000000-0000-4000-8000-00000000000a",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:10.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000c",
+      "parentUuid": "00000000-0000-4000-8000-00000000000b",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:11.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000d",
+      "parentUuid": "00000000-0000-4000-8000-00000000000c",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:12.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "",
+      "source": "unknown",
+      "originKind": null,
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "refactor this module",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "a background task finished",
+      "source": "system",
+      "originKind": "task-notification",
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "sdk-issued instruction",
+      "source": "sdk",
+      "originKind": null,
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:03.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000005",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "tool output follows",
+      "source": "unknown",
+      "originKind": null,
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:04.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000006",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "yes, do that",
+      "source": "suggestion_accepted",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:05.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000007",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "bare string, no metadata",
+      "source": "unknown",
+      "originKind": null,
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:06.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000008",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "system-issued text",
+      "source": "system",
+      "originKind": null,
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:07.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000009",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "and then run the tests",
+      "source": "queued",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:08.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000a",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "can you extract the content from this image?",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:09.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000b",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "sdk-issued with a human origin",
+      "source": "sdk",
+      "originKind": "human",
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:10.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000c",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "typed source, non-human origin",
+      "source": "typed",
+      "originKind": "task-notification",
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:11.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-00000000000d",
+      "sessionId": "s-filter",
+      "projectDir": "fixtures-corpus",
+      "text": "",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": false,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:12.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/filter-table.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    }
+  ]
+}

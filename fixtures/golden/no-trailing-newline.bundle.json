@@ -1,0 +1,59 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 621,
+    "path": "fixtures/corpus/no-trailing-newline.jsonl"
+  },
+  "sessionId": "s-no-newline",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000601",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000601",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000601",
+      "sessionId": "s-no-newline",
+      "projectDir": "fixtures-corpus",
+      "text": "last line, no trailing newline",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/no-trailing-newline.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "missing-leaf",
+      "file": "fixtures/corpus/no-trailing-newline.jsonl",
+      "line": null,
+      "field": null,
+      "detail": "no last-prompt record in this file"
+    }
+  ]
+}

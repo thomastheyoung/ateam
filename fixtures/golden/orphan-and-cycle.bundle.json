@@ -1,0 +1,110 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 1770,
+    "path": "fixtures/corpus/orphan-and-cycle.jsonl"
+  },
+  "sessionId": "s-orphan",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000c02",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c02",
+      "parentUuid": "00000000-0000-4000-8000-0000000000ff",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c10",
+      "parentUuid": "00000000-0000-4000-8000-000000000c11",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": false
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c11",
+      "parentUuid": "00000000-0000-4000-8000-000000000c10",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": false
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c02",
+      "sessionId": "s-orphan",
+      "projectDir": "fixtures-corpus",
+      "text": "my parent does not exist in this file",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c10",
+      "sessionId": "s-orphan",
+      "projectDir": "fixtures-corpus",
+      "text": "c10, parent is c11",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": false,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000c11",
+      "sessionId": "s-orphan",
+      "projectDir": "fixtures-corpus",
+      "text": "c11, parent is c10 — a 2-cycle",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": false,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/orphan-and-cycle.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "orphan-record",
+      "file": "fixtures/corpus/orphan-and-cycle.jsonl",
+      "line": 2,
+      "field": "parentUuid",
+      "detail": "record 00000000-0000-4000-8000-000000000c02 has parentUuid 00000000-0000-4000-8000-0000000000ff, which is absent from this file"
+    },
+    {
+      "kind": "cycle",
+      "file": "fixtures/corpus/orphan-and-cycle.jsonl",
+      "line": 3,
+      "field": "parentUuid",
+      "detail": "cycle among records: 00000000-0000-4000-8000-000000000c10, 00000000-0000-4000-8000-000000000c11"
+    }
+  ]
+}

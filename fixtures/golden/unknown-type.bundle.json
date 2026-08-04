@@ -1,0 +1,60 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 925,
+    "path": "fixtures/corpus/unknown-type.jsonl"
+  },
+  "sessionId": "s-unknown",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000101",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000101",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000101",
+      "sessionId": "s-unknown",
+      "projectDir": "fixtures-corpus",
+      "text": "start a session",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1,
+    "holographic-checkpoint": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/unknown-type.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/unknown-type.jsonl",
+      "line": 3,
+      "field": null,
+      "detail": "unrecognised record type 'holographic-checkpoint'"
+    }
+  ]
+}

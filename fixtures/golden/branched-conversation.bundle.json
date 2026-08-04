@@ -1,0 +1,137 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 3141,
+    "path": "fixtures/corpus/branched-conversation.jsonl"
+  },
+  "sessionId": "s-branch",
+  "claudeCodeVersion": "2.1.215",
+  "leafUuid": "00000000-0000-4000-8000-000000000204",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000201",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000202",
+      "parentUuid": "00000000-0000-4000-8000-000000000201",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000203",
+      "parentUuid": "00000000-0000-4000-8000-000000000202",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": false
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000204",
+      "parentUuid": "00000000-0000-4000-8000-000000000202",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:03.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000205",
+      "parentUuid": "00000000-0000-4000-8000-000000000204",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:04.000Z",
+      "isSidechain": false,
+      "onFinalPath": false
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000201",
+      "sessionId": "s-branch",
+      "projectDir": "fixtures-corpus",
+      "text": "root prompt",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000203",
+      "sessionId": "s-branch",
+      "projectDir": "fixtures-corpus",
+      "text": "first attempt, will be rewound",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": false,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000204",
+      "sessionId": "s-branch",
+      "projectDir": "fixtures-corpus",
+      "text": "rewound and retyped — this is the real final prompt",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:03.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000202",
+      "sessionId": "s-branch",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 10,
+        "output": 20,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:01.000Z"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000205",
+      "sessionId": "s-branch",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 15,
+        "output": 25,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:04.000Z"
+    }
+  ],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/branched-conversation.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    }
+  ]
+}

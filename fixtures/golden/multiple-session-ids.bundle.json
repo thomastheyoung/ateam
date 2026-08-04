@@ -1,0 +1,102 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 2153,
+    "path": "fixtures/corpus/multiple-session-ids.jsonl"
+  },
+  "sessionId": "s-alpha",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000903",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000901",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000902",
+      "parentUuid": "00000000-0000-4000-8000-000000000901",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000903",
+      "parentUuid": "00000000-0000-4000-8000-000000000902",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000901",
+      "sessionId": "s-alpha",
+      "projectDir": "fixtures-corpus",
+      "text": "root prompt, sessionId s-alpha",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000903",
+      "sessionId": "s-alpha",
+      "projectDir": "fixtures-corpus",
+      "text": "same file, sessionId has changed to s-beta",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000902",
+      "sessionId": "s-alpha",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 5,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:01.000Z"
+    }
+  ],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/multiple-session-ids.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "multiple-session-ids",
+      "file": "fixtures/corpus/multiple-session-ids.jsonl",
+      "line": null,
+      "field": "sessionId",
+      "detail": "multiple sessionId values observed in this file; kept first: s-alpha"
+    }
+  ]
+}

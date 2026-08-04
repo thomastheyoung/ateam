@@ -1,0 +1,102 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 1679,
+    "path": "fixtures/corpus/no-last-prompt.jsonl"
+  },
+  "sessionId": "s-crashed",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000303",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000301",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000302",
+      "parentUuid": "00000000-0000-4000-8000-000000000301",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:01.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000303",
+      "parentUuid": "00000000-0000-4000-8000-000000000302",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000301",
+      "sessionId": "s-crashed",
+      "projectDir": "fixtures-corpus",
+      "text": "about to crash",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000303",
+      "sessionId": "s-crashed",
+      "projectDir": "fixtures-corpus",
+      "text": "latest by timestamp — the fallback leaf",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000302",
+      "sessionId": "s-crashed",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 5,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:01.000Z"
+    }
+  ],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/no-last-prompt.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "missing-leaf",
+      "file": "fixtures/corpus/no-last-prompt.jsonl",
+      "line": null,
+      "field": null,
+      "detail": "no last-prompt record in this file"
+    }
+  ]
+}

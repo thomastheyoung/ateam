@@ -1,0 +1,102 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 2113,
+    "path": "fixtures/corpus/unresolvable-leaf.jsonl"
+  },
+  "sessionId": "s-dangling",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000702",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000701",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000702",
+      "parentUuid": "00000000-0000-4000-8000-000000000701",
+      "type": "assistant",
+      "timestamp": "2026-08-01T00:00:05.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000703",
+      "parentUuid": "00000000-0000-4000-8000-000000000702",
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "isSidechain": false,
+      "onFinalPath": false
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000701",
+      "sessionId": "s-dangling",
+      "projectDir": "fixtures-corpus",
+      "text": "root prompt",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000000703",
+      "sessionId": "s-dangling",
+      "projectDir": "fixtures-corpus",
+      "text": "third record, timestamp is out of order but NOT the latest",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": false,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:02.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000702",
+      "sessionId": "s-dangling",
+      "model": "claude-opus-5",
+      "usage": {
+        "input": 5,
+        "output": 5,
+        "cacheCreation": 0,
+        "cacheRead": 0
+      },
+      "timestamp": "2026-08-01T00:00:05.000Z"
+    }
+  ],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/unresolvable-leaf.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    },
+    {
+      "kind": "missing-leaf",
+      "file": "fixtures/corpus/unresolvable-leaf.jsonl",
+      "line": null,
+      "field": null,
+      "detail": "leafUuid 00000000-0000-4000-8000-0000000000ee did not resolve to a reachable, non-cyclic record in this file"
+    }
+  ]
+}

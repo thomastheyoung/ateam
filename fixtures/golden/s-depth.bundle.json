@@ -1,0 +1,53 @@
+{
+  "file": {
+    "projectDir": "-home-fixture-proj",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 830,
+    "path": "fixtures/corpus/nested-depths/-home-fixture-proj/s-depth.jsonl"
+  },
+  "sessionId": "s-depth",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000701",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000701",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000701",
+      "sessionId": "s-depth",
+      "projectDir": "-home-fixture-proj",
+      "text": "spin up a subagent",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1,
+    "agent-name": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/nested-depths/-home-fixture-proj/s-depth.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    }
+  ]
+}

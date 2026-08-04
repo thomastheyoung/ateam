@@ -1,0 +1,53 @@
+{
+  "file": {
+    "projectDir": "fixtures-corpus",
+    "depth": 1,
+    "kind": "session",
+    "parentSessionId": null,
+    "sizeBytes": 852,
+    "path": "fixtures/corpus/queue-operation-no-uuid.jsonl"
+  },
+  "sessionId": "s-queue",
+  "claudeCodeVersion": null,
+  "leafUuid": "00000000-0000-4000-8000-000000000a01",
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000a01",
+      "parentUuid": null,
+      "type": "user",
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "isSidechain": false,
+      "onFinalPath": true
+    }
+  ],
+  "prompts": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000000a01",
+      "sessionId": "s-queue",
+      "projectDir": "fixtures-corpus",
+      "text": "queue up some work",
+      "source": "typed",
+      "originKind": "human",
+      "isHuman": true,
+      "onFinalPath": true,
+      "isSidechain": false,
+      "timestamp": "2026-08-01T00:00:00.000Z",
+      "gitBranch": null,
+      "cwd": "/home/fixture/proj"
+    }
+  ],
+  "turns": [],
+  "unknownTypeCounts": {
+    "x-fixture-note": 1,
+    "queue-operation": 1
+  },
+  "anomalies": [
+    {
+      "kind": "unknown-record-type",
+      "file": "fixtures/corpus/queue-operation-no-uuid.jsonl",
+      "line": 1,
+      "field": null,
+      "detail": "unrecognised record type 'x-fixture-note'"
+    }
+  ]
+}
