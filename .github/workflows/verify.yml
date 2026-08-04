@@ -63,9 +63,14 @@ jobs:
       # Exit 2 is the CLI's usage code, which is what a bare invocation should
       # return. Anything else — a missing asset, a bad import, a crash on
       # startup — fails here instead of at a user's first run.
+      # `status=$?` on its own line is not enough: Actions runs `run:` blocks
+      # under `bash -e`, which aborts the step the moment a command exits
+      # non-zero — including the exit 2 this step exists to observe. So the
+      # invocation is guarded by `||` , which `-e` exempts.
       - name: Built CLI starts
         run: |
-          node dist/cli/index.js; status=$?
+          status=0
+          node dist/cli/index.js || status=$?
           if [ "$status" -ne 2 ]; then
             echo "built CLI exited $status, expected 2 (usage)" >&2
             exit 1
