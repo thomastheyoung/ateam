@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../domain/corpus.ts'
+import type { LogLevel } from '../domain/logging.ts'
 import { UsageError } from './usage.ts'
 
 /**
@@ -46,6 +47,25 @@ function runParseArgs<T extends Record<string, { readonly type: 'string' | 'bool
 }
 
 /**
+ * `corpus scan`'s own flag schema — the single declaration `parseScanArgs`
+ * validates against. Exported, not private, so `unit/app-args.test.ts` can
+ * enumerate it directly rather than hand-maintaining a parallel list of flag
+ * names that itself could drift from this one. `parseCliFlags` (below) does
+ * NOT read this constant — see its doc comment for why it does not need to.
+ */
+export const SCAN_FLAG_SCHEMA = {
+  source: { type: 'string' },
+  since: { type: 'string' },
+  full: { type: 'boolean' },
+  concurrency: { type: 'string' },
+} as const
+
+/** `corpus stats`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment. */
+export const STATS_FLAG_SCHEMA = {
+  json: { type: 'boolean' },
+} as const
+
+/**
  * Parses and validates `corpus scan` arguments into effective `ScanOptions`.
  *
  * `--source` defaults to `~/.claude/projects` but is NOT checked for
@@ -59,12 +79,7 @@ function runParseArgs<T extends Record<string, { readonly type: 'string' | 'bool
  * exists (`domain/errors.ts:66-72`).
  */
 export function parseScanArgs(argv: readonly string[]): ScanOptions {
-  const { values } = runParseArgs(argv, {
-    source: { type: 'string' },
-    since: { type: 'string' },
-    full: { type: 'boolean' },
-    concurrency: { type: 'string' },
-  })
+  const { values } = runParseArgs(argv, SCAN_FLAG_SCHEMA)
 
   const root = values.source ?? join(homedir(), '.claude', 'projects')
 
@@ -119,9 +134,125 @@ export function parseScanArgs(argv: readonly string[]): ScanOptions {
  * `LoggerOptions.json` at `domain/logging.ts:49`.
  */
 export function parseStatsArgs(argv: readonly string[]): { readonly json: boolean } {
-  const { values } = runParseArgs(argv, {
-    json: { type: 'boolean' },
-  })
+  const { values } = runParseArgs(argv, STATS_FLAG_SCHEMA)
 
   return { json: values.json ?? false }
+}
+
+const DEFAULT_DB_PATH = 'data/ateam.db'
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[]
+
+function isLogLevel(value: string): value is LogLevel {
+  return (LOG_LEVELS as readonly string[]).includes(value)
+}
+
+/**
+ * Pulls `--db` and `--log-level` out of argv for `corpus scan`/`corpus stats`
+ * alike, leaving the remainder untouched for `parseScanArgs`/`parseStatsArgs`
+ * to validate on their own strict terms.
+ *
+ * A separate function, not folded into those two: `--db` names where the
+ * STORE lives and `--log-level` configures the CLI's logger, neither of which
+ * `ScanOptions` or `{ json }` has any business carrying — those two types are
+ * exactly what `scanCorpus`/`corpusStats` need, and widening them here would
+ * make an unrelated caller (a future SDK-style entry point building
+ * `ScanOptions` by hand) inherit CLI-only fields it cannot use.
+ *
+ * `tokens: true` under `strict: false` is what makes stripping exact: it
+ * reports each option's argv index, so `--db`/`--log-level` are removed by
+ * INDEX, from the ORIGINAL `argv` array — never by re-serializing `values` or
+ * `positionals`. That distinction is what makes this function safe to stay
+ * genuinely ignorant of every OTHER flag `corpus scan`/`corpus stats` accept
+ * (`--source`, `--since`, `--full`, `--concurrency`, `--json` — none
+ * declared below, deliberately, not merely omitted). `parseArgs` under
+ * `strict: false` treats any option it was not told about as boolean, so
+ * `--source /some/path` internally reports `{source: true}` plus a
+ * POSITIONAL `/some/path` — but this function never reads `positionals` or
+ * `values.source`. It only asks "does the ORIGINAL argv, filtered by the
+ * indices `db`/`log-level` actually consumed, still contain `--source` and
+ * `/some/path` adjacent and in order?" — and the answer is always yes,
+ * regardless of how `strict: false` privately classified either token,
+ * because nothing here ever reconstructs an argument list FROM `values` or
+ * `positionals`. `rest` re-enters `parseScanArgs`/`parseStatsArgs`
+ * unmodified from this function's point of view, and THEY declare `--source`
+ * et al. under their own `strict: true` schema, where the same tokens parse
+ * correctly the second time. (An earlier version of this function DID spread
+ * `SCAN_FLAG_SCHEMA`/`STATS_FLAG_SCHEMA` into its own `options` on the theory
+ * that omitting them was unsafe — measured and found not to change `rest` in
+ * any case tried, including inline `--flag=value`, adjacent `--db`, and a
+ * value starting with `-`; removed as unnecessary complexity that also
+ * implied a coupling obligation — "declare every new flag here too" — that
+ * does not actually exist. `unit/app-args.test.ts` pins the resulting
+ * behavior directly: every scan/stats string flag's value survives
+ * `parseCliFlags` well enough for its OWNING strict parser to accept it,
+ * without this function needing to know that flag exists.)
+ */
+export function parseCliFlags(argv: readonly string[]): {
+  readonly rest: readonly string[]
+  readonly dbPath: string
+  readonly logLevel: LogLevel
+} {
+  const { values, tokens } = parseArgs({
+    args: [...argv],
+    options: {
+      db: { type: 'string' },
+      'log-level': { type: 'string' },
+    },
+    strict: false,
+    allowPositionals: true,
+    tokens: true,
+  })
+
+  const consumed = new Set<number>()
+  for (const token of tokens) {
+    if (token.kind === 'option' && (token.name === 'db' || token.name === 'log-level')) {
+      // `token.value` has THREE possible states here, not two: a string (a
+      // real value was supplied, either inline `--db=x` or as the next
+      // argument `--db x`), or `undefined` — which covers BOTH "no more argv
+      // left" (`['--db']`) and "the next token is itself an option"
+      // (`['--db', '--full']`, where `--full` starts with `-` and parseArgs
+      // refuses to swallow it as `--db`'s value). Both undefined shapes are a
+      // malformed invocation, not a value to fall back from — silently
+      // defaulting `dbPath` here would mean a user who typed `--db` and
+      // nothing else gets the DEFAULT database with no error, and
+      // `['--db', '--full']` would drop `--full` on the floor with `--full`
+      // then surviving into `rest` as an ordinary flag for the OTHER parser
+      // to misinterpret. `strict: true` (parseScanArgs/parseStatsArgs) would
+      // reject both as "argument is ambiguous"; this function must reject
+      // them itself, because it is the one place required to stay
+      // `strict: false` to remain value-blind to flags it does not own.
+      if (typeof token.value !== 'string' || token.value.startsWith('-')) {
+        throw new UsageError(`--${token.name} requires a value`)
+      }
+      consumed.add(token.index)
+      // `token.index` is the FLAG's own argv position. When the value was
+      // written as a separate argument (`--db x`, not `--db=x`), that value
+      // occupies the NEXT argv slot and needs stripping too — `inlineValue`
+      // is what tells the two shapes apart; only the two-argument form has an
+      // extra index to remove.
+      if (!token.inlineValue) {
+        consumed.add(token.index + 1)
+      }
+    }
+  }
+  const rest = argv.filter((_arg, index) => !consumed.has(index))
+
+  // `values.db`/`values['log-level']` are typed `string | boolean | undefined`
+  // only because `values`'s type is shared across this schema's mixed
+  // `string`/`boolean` options — the loop above already guarantees each is a
+  // real STRING whenever present, since a bare or option-shadowed flag throws
+  // before reaching here. `typeof` narrows that back down without an `as`;
+  // adding a silent fallback instead (`typeof values.db === 'string' ? ... :
+  // DEFAULT_DB_PATH`) would be dead defensive code hiding which check is
+  // actually doing the work — the loop, not this line.
+  const rawLevel = typeof values['log-level'] === 'string' ? values['log-level'] : undefined
+  if (rawLevel !== undefined && !isLogLevel(rawLevel)) {
+    throw new UsageError(`--log-level must be one of ${LOG_LEVELS.join(', ')}: ${rawLevel}`)
+  }
+
+  return {
+    rest,
+    dbPath: (typeof values.db === 'string' ? values.db : undefined) ?? DEFAULT_DB_PATH,
+    logLevel: rawLevel ?? 'info',
+  }
 }

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { buildArgsJson } from '../../src/app/reader-version.ts'
-import { parseScanArgs, parseStatsArgs } from '../../src/app/args.ts'
+import {
+  parseCliFlags,
+  parseScanArgs,
+  parseStatsArgs,
+  SCAN_FLAG_SCHEMA,
+} from '../../src/app/args.ts'
 import { UsageError } from '../../src/app/usage.ts'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../../src/domain/corpus.ts'
 
@@ -124,5 +129,149 @@ describe('parseStatsArgs', () => {
 
   it('rejects an unknown flag as UsageError', () => {
     expect(() => parseStatsArgs(['--bogus'])).toThrow(UsageError)
+  })
+})
+
+describe('parseCliFlags', () => {
+  it('defaults dbPath and logLevel when neither flag is given', () => {
+    const flags = parseCliFlags(['--source', '/x/y'])
+    expect(flags.dbPath).toBe('data/ateam.db')
+    expect(flags.logLevel).toBe('info')
+    expect(flags.rest).toEqual(['--source', '/x/y'])
+  })
+
+  it('extracts --db and strips it from rest, leaving other flags and their values intact', () => {
+    // The regression case: an option NOT declared in this function's own
+    // schema (--source) still keeps its value attached to it in `rest`,
+    // rather than the value being split off as a stray positional that a
+    // downstream strict parser (allowPositionals: false) would then reject.
+    const flags = parseCliFlags(['--source', '/x/y', '--db', '/tmp/custom.db', '--full'])
+    expect(flags.dbPath).toBe('/tmp/custom.db')
+    expect(flags.rest).toEqual(['--source', '/x/y', '--full'])
+  })
+
+  it('extracts --log-level and strips it from rest', () => {
+    const flags = parseCliFlags(['--log-level', 'debug', '--since', '2026-08-01'])
+    expect(flags.logLevel).toBe('debug')
+    expect(flags.rest).toEqual(['--since', '2026-08-01'])
+  })
+
+  it('rejects an invalid --log-level as UsageError', () => {
+    expect(() => parseCliFlags(['--log-level', 'nope'])).toThrow(UsageError)
+  })
+
+  it('accepts every declared LogLevel', () => {
+    for (const level of ['debug', 'info', 'warn', 'error']) {
+      expect(parseCliFlags(['--log-level', level]).logLevel).toBe(level)
+    }
+  })
+
+  // The PE-reported regression: `inlineValue` has three states (a real
+  // value, either inline or as the next argv slot; or no value at all), and
+  // the fix that handled only the first two silently produced a WRONG
+  // dbPath/logLevel rather than an error. Each case below reproduces a shape
+  // the PE measured directly against the built CLI.
+  describe('a bare --db or --log-level (no value at all) is rejected, not defaulted', () => {
+    it('a trailing --db with nothing after it throws rather than falling back to the default db', () => {
+      // Measured against the real CLI before this fix: silently fell back to
+      // data/ateam.db with no error — a user who asked for a specific db got
+      // the default instead.
+      expect(() => parseCliFlags(['--db'])).toThrow(UsageError)
+    })
+
+    it('--db immediately followed by another flag throws rather than swallowing that flag', () => {
+      // Measured against the real CLI before this fix: created a database
+      // file literally named `--full` in the repo root, and `--full` never
+      // reached parseScanArgs — a subagent scan silently became a
+      // non-subagent scan with no error anywhere.
+      expect(() => parseCliFlags(['--db', '--full'])).toThrow(UsageError)
+    })
+
+    it('a trailing --log-level with nothing after it throws', () => {
+      expect(() => parseCliFlags(['--log-level'])).toThrow(UsageError)
+    })
+
+    it('--db followed by --log-level does not let db swallow the flag name as its value', () => {
+      // Measured against the real CLI before this fix: dbPath became the
+      // literal string "--log-level", logLevel stayed at its default "info",
+      // and "debug" survived into `rest` as a stray positional that
+      // parseScanArgs then rejected — naming the wrong argument as the
+      // problem.
+      expect(() => parseCliFlags(['--db', '--log-level', 'debug'])).toThrow(UsageError)
+    })
+  })
+
+  // Answers the coupling question directly: does parseCliFlags need to know
+  // about every flag parseScanArgs/parseStatsArgs validate, or can a THIRD
+  // flag be added to one of those without touching parseCliFlags at all?
+  // Measured (see parseCliFlags's own doc comment): it can. `rest` is built
+  // by filtering the ORIGINAL argv by index — the indices `db`/`log-level`
+  // actually consumed — never by re-serializing `values` or `positionals`,
+  // so a flag parseCliFlags has never heard of survives intact regardless of
+  // how `strict: false` privately classified its tokens. This test pins that
+  // property directly, against every flag `SCAN_FLAG_SCHEMA` currently
+  // declares, so a future change to `rest`'s construction (e.g. rebuilding it
+  // from `positionals` instead of an index filter) that reintroduces the
+  // dependency fails here, not silently in a user's terminal.
+  //
+  // Deliberately routes `rest` through the OWNING strict parser rather than
+  // asserting on `rest`'s array shape directly: `parseArgs` still returns the
+  // same argv SLICE either way (a stray positional occupies the same index a
+  // correctly-paired value would), so a shape assertion on `rest` alone
+  // cannot tell "parseArgs attributed this value to its flag" apart from
+  // "parseArgs split it into an unrelated positional at the same spot" — only
+  // feeding `rest` to `allowPositionals: false` surfaces the difference, the
+  // same way a real `corpus scan`/`corpus stats` invocation would.
+  describe('every scan/stats string flag survives parseCliFlags well enough for its owning parser to accept it', () => {
+    // A VALID sample value per flag — not a generic placeholder — because the
+    // point is to isolate the stray-positional bug from each flag's OWN
+    // semantic validation (`--since` rejects non-ISO-dates on its own merits,
+    // `--concurrency` rejects non-integers). A shared placeholder like
+    // "some-value" would make `--since`'s case fail for the wrong reason and
+    // mask the coupling bug this test exists to catch.
+    const sampleValue: Record<string, string> = {
+      source: '/x/y',
+      since: '2026-08-01',
+      concurrency: '4',
+    }
+    const scanStringFlags = Object.entries(SCAN_FLAG_SCHEMA)
+      .filter(([, schema]) => schema.type === 'string')
+      .map(([name]) => name)
+    // `STATS_FLAG_SCHEMA` has no string-typed member today (`--json` is
+    // boolean) — `tsc` narrows a `.filter(schema.type === 'string')` over it
+    // to a compile-time-always-false comparison, so the loop below is typed
+    // by hand instead. Phase 3.2's `corpus verify` is exactly the kind of
+    // addition expected to give `corpus stats` a string flag; when one
+    // lands, add its name (and a valid sample value below) here so this
+    // block starts covering it.
+    const statsStringFlags: readonly string[] = []
+
+    it('has at least one scan string flag to check (a silent empty list would pass every case below)', () => {
+      expect(scanStringFlags.length).toBeGreaterThan(0)
+    })
+
+    it('covers every scan string flag with a known-valid sample value (a missing entry would silently skip a flag)', () => {
+      for (const flag of scanStringFlags) {
+        expect(flag in sampleValue, flag).toBe(true)
+      }
+    })
+
+    for (const flag of scanStringFlags) {
+      it(`--${flag}'s value reaches parseScanArgs rather than being rejected as a stray positional`, () => {
+        const value = sampleValue[flag]
+        if (value === undefined) throw new Error(`no sample value declared for --${flag}`)
+        const { rest } = parseCliFlags([`--${flag}`, value, '--db', '/tmp/x.db'])
+        expect(() => parseScanArgs(rest)).not.toThrow()
+      })
+    }
+
+    for (const flag of statsStringFlags) {
+      it(`--${flag}'s value reaches parseStatsArgs rather than being rejected as a stray positional`, () => {
+        const value = sampleValue[flag]
+        if (value === undefined) throw new Error(`no sample value declared for --${flag}`)
+        const { rest } = parseCliFlags([`--${flag}`, value, '--db', '/tmp/x.db'])
+        expect(() => parseStatsArgs(rest)).not.toThrow()
+      })
+    }
   })
 })

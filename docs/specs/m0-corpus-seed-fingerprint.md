@@ -116,6 +116,9 @@ src/
   label/           Sampling, terminal labeling UI, agreement stats
   fingerprint/     Extractors, one module per category
   report/          First-run report rendering
+  app/             Use-case layer: composes corpus + store for a CLI command
+                   (arg parsing/validation, the scan driver, stats rendering).
+                   See correction 14.
   cli/             Command wiring; thin, no logic
 tests/
   unit/            Pure-function tests; no filesystem, no network
@@ -478,6 +481,10 @@ Measured on 2026-08-03; recorded so the source docs can be updated rather than q
 12. **A test cited this spec for a sentence this spec does not contain.** A docblock in `tests/integration/fixtures.test.ts` quoted, in quotation marks and attributed here, "goldens for normalizer output may be minimal; goldens for what schemas produce are in scope" — granting permission to skip a Phase 2 deliverable that the golden-tests paragraph above explicitly requires. The string exists nowhere in `docs/`. Deleted, with every assertion in that file kept. Recorded because of the shape of the failure rather than its size: an agent reading top-down finds documented permission, sourced to the governing document, and has no reason to go and check. A citation is worth exactly what its provenance is, and quoting a spec is the one thing a reader will not independently verify.
 
 13. **ADR-0003's `iterations` trigger condition had already fired, unnoticed.** The ADR made "length ≥ 2" the event that forces token accounting to be re-answered, on the strength of a sample in which it never occurred; the full corpus contains 21 such records. The re-answer confirms the original decision — top-level `usage` is authoritative and disagrees with the iteration sums by up to 2× — so nothing downstream changes. What the episode changes is the standard for tripwires: one that nobody re-measures is a comment. See the ADR-0003 addendum.
+
+14. **The structure table's `cli/` entry could not hold what it implied, and there was no other named home for it either.** "Command wiring; thin, no logic" reads as a place a scan driver could still live, thinly. It cannot: `src/cli/**` is excluded from coverage (`vitest.config.ts`) and the phase caps CLI files at ~100 lines, so anything with a decision in it would be untested by construction the moment it landed there. `src/corpus/` was not available either, on purpose — it deliberately does not know a store exists, and `scanCorpus` was designed as `ScanEvent`-in, nothing-out, so it has no seam for a store dependency to plug into. Neither gap was named anywhere, which meant Phase 3.1's CLI wiring had nowhere correct to put argument validation, the scan driver, or stats rendering. `src/app/` names the missing layer: the use-case composition of `corpus` + `store`, tested like ordinary code because nothing excludes it from coverage. Added to the structure table above. Phase 3.2's `corpus verify` and 4E's report renderer are expected to use it for the same reason, not just this phase's CLI. Recorded here because a structure table that implies a home no rule of its own permits is the kind of contradiction an agent resolves silently and differently each time, rather than the one way intended.
+
+    While in this layer: `corpus stats --json` is not a convenience flag. The spec (line 334) requires `corpus verify`'s second computation to "share no code with the production path" — importing `openStore` and calling `corpusStats()` directly would share the entire query layer with the thing being checked, so piping `corpus stats --json` into a separate process is the only shape where "shares no code" is literally true. `corpus verify` is expected to consume it that way, not as an implementation detail a future refactor is free to bypass.
 
 ## Open questions
 

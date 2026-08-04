@@ -79,6 +79,25 @@ export function writeTempFileIn(
 }
 
 /**
+ * Deletes a single file under a temp root, for tests that simulate a corpus
+ * file vanishing between two scans (e.g. `pruneMissingFiles` coverage). Not a
+ * teardown helper — `pendingCleanup` already removes the whole tree
+ * afterward; this is for a test that needs the file gone mid-test.
+ *
+ * Restricted to `tmpdir()`, deliberately — this module's own doc comment
+ * exists so "a test could have pointed a writable fs at the real corpus" is
+ * not possible with no lint friction. An unchecked `path` argument reopens
+ * that hole narrowly: nothing stops a test (accidentally or otherwise) from
+ * passing a real-corpus path to a function that deletes what it is given.
+ */
+export function removeTempFile(path: string): void {
+  if (!path.startsWith(tmpdir())) {
+    throw new Error(`removeTempFile: refusing to delete a path outside tmpdir(): ${path}`)
+  }
+  rmSync(path)
+}
+
+/**
  * Runs `body` with `dir` made unreadable, restoring its mode afterwards.
  *
  * For the one test that has to distinguish "this directory vanished" from
