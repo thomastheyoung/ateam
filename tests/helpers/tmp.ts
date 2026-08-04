@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach } from 'vitest'
 
 /**
@@ -39,4 +39,16 @@ export function makeTempDir(label = 'ateam'): string {
  */
 export function makeTempDbPath(label = 'store'): string {
   return join(makeTempDir(`ateam-${label}`), 'ateam.db')
+}
+
+/**
+ * Writes a file inside a fresh temp directory and returns its path. Parent
+ * directories are created, so `relativePath` may be nested — which is what
+ * tests exercising path-shaped rules need.
+ */
+export function writeTempFile(relativePath: string, contents: string, label = 'file'): string {
+  const path = join(makeTempDir(`ateam-${label}`), relativePath)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, contents, 'utf8')
+  return path
 }

@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "An engineering team you install — corpus reader, fingerprint store, and first-run report",
+  "description": "An engineering team you install \u2014 corpus reader, fingerprint store, and first-run report",
   "license": "MIT",
   "engines": {
     "node": ">=24"
@@ -13,16 +13,19 @@
     "ateam": "./dist/cli/index.js"
   },
   "scripts": {
+    "ateam": "node --experimental-strip-types src/cli/index.ts",
     "build": "tsc --build && chmod +x dist/cli/index.js",
-    "typecheck": "tsc --noEmit -p tsconfig.eslint.json",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
-    "lint": "eslint . --max-warnings 0",
-    "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "ateam": "node --experimental-strip-types src/cli/index.ts"
+    "guard": "node scripts/privacy-guard.mjs",
+    "hooks:install": "node scripts/install-hooks.mjs",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "prepare": "node scripts/install-hooks.mjs",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.eslint.json"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
@@ -37,6 +40,7 @@
     "@vitest/coverage-v8": "^4.1.10",
     "eslint": "^10.8.0",
     "fast-check": "^4.9.0",
+    "lefthook": "^2.1.10",
     "prettier": "^3.6.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.66.0",

@@ -1,0 +1,43 @@
+# Quality gates.
+#
+# NOTE ON INSTALLATION: do NOT run `lefthook install`. It writes to
+# `.git/hooks`, which git ignores entirely because `core.hooksPath` is set.
+# `pnpm hooks:install` writes `.githooks/` instead — scripts we own, which
+# delegate to beads' hooks and then call lefthook. See docs/adr/0005-git-hooks.md.
+#
+# Split rationale: fast checks at pre-commit, the full suite at pre-push. A
+# slow pre-commit gets `--no-verify`'d, and a bypassed hook is worse than none.
+
+pre-commit:
+  parallel: false # privacy first, and alone: nothing else matters if it fails
+  jobs:
+    - name: privacy
+      run: node scripts/privacy-guard.mjs {staged_files}
+
+    - name: format
+      glob: '*.{ts,js,mjs,json,md,yml,yaml}'
+      run: pnpm prettier --check {staged_files}
+
+    - name: lint
+      glob: '*.{ts,js,mjs}'
+      run: pnpm eslint --max-warnings 0 {staged_files}
+
+commit-msg:
+  jobs:
+    - name: conventional
+      run: node scripts/check-commit-msg.mjs {1}
+
+pre-push:
+  parallel: false
+  jobs:
+    # Re-checked here because `--no-verify` skips pre-commit entirely, and CI
+    # runs only AFTER the push has already published. This is the last local
+    # chance, and it costs a second.
+    - name: privacy
+      run: node scripts/privacy-guard.mjs --all
+
+    - name: typecheck
+      run: pnpm typecheck
+
+    - name: test
+      run: pnpm test

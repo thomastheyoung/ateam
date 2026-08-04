@@ -103,4 +103,16 @@ export default tseslint.config(
     files: ['**/*.js', '**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
   },
+
+  // Build and guard scripts run under Node and legitimately touch the
+  // filesystem — they are the infrastructure that protects the corpus, not
+  // readers of it. `no-undef` needs the globals declared because these files
+  // sit outside the type-aware program that would otherwise supply them.
+  {
+    files: ['scripts/**/*.mjs', '*.config.js', 'eslint.config.js'],
+    languageOptions: {
+      globals: { process: 'readonly', console: 'readonly', Buffer: 'readonly' },
+    },
+    rules: { 'no-restricted-imports': 'off' },
+  },
 )
