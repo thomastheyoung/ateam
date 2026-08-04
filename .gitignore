@@ -1,5 +1,41 @@
+# Generated and private data. THIS IS A HARD RULE.
+#
+# data/ holds the labeled evaluation set, extracted fingerprints, and generated
+# reports — all of which contain the author's real prompts verbatim. This repo
+# is public. Committing anything here publishes private working history, and
+# retrofitting privacy onto a pushed history does not work.
+#
+# scripts/privacy-guard.mjs enforces this mechanically at pre-commit (Phase 0.4);
+# this file is the first line of defence and is present from the first commit.
+data/
+
+# Corpus transcripts. Fixtures are the only JSONL that may be committed, and the
+# privacy guard additionally checks that fixture UUIDs live in the synthetic
+# 00000000- namespace and that cwd paths sit under /home/fixture.
+*.jsonl
+!fixtures/**/*.jsonl
 
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db
 .beads-credential-key
+
+# Other database artifacts
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store

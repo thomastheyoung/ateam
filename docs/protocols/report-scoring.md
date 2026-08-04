@@ -1,0 +1,106 @@
+# Protocol: scoring the first-run report
+
+Status: committed 2026-08-03, **before any report has been generated**. That ordering is the point — see "The standing rule" below.
+
+Governs success criterion 6 of `docs/specs/m0-corpus-seed-fingerprint.md`: the author reads the first-run report cold and marks every claim **true / false / unfalsifiable**, with a gate of **≥70% true and ≤15% unfalsifiable**.
+
+## Why this protocol exists
+
+Criterion 6 is the only M0 gate that can genuinely fail, and it is self-scored: one person is author, extractor-builder, and judge. The spec names the failure mode precisely — a fingerprint extracted from thousands of prompts "will read convincingly whether or not it is correct."
+
+The horoscope problem has two halves, and a protocol that only addresses one is not a gate:
+
+1. **The extractor** can emit unfalsifiable prose.
+2. **The reader** can agree with anything plausible.
+
+Structural defenses in the claim schema handle the first. This protocol handles the second, and pre-commits the definitions so a near-miss cannot be renegotiated after the fact.
+
+## Definitions (pre-committed)
+
+| Verdict | Means |
+|---|---|
+| **True** | The author affirms the statement **and** would expect the cited evidence to support it. |
+| **False** | The author denies the statement, or the evidence does not in fact support it. |
+| **Unfalsifiable** | No imaginable observation of the corpus could settle the question either way. |
+
+The third is the one that matters. "You value clear code" is not false — it is unscoreable, and a report full of such statements can score 100% "true" while being worth nothing. The ≤15% ceiling is what makes the ≥70% floor mean anything.
+
+## What the extractor must produce
+
+Enforced by the claim schema and the renderer, not by discipline. A claim missing any of these does not render:
+
+- **A quantity with a denominator.** "54 of 963 prompts", never "often".
+- **A span** — sessions, days, projects.
+- **≥3 verbatim evidence refs**, each `(sessionId, promptUuid, excerpt)`. `report --verify-refs` re-queries every ref against the store and re-matches the excerpt; a dangling ref fails the build.
+- **A `counterCount`** — instances the extractor found that contradict the claim. Zero is itself a claim.
+- **A non-empty `falsifiedBy`** — the observation that would refute it.
+
+That last field does the heaviest work. Forcing the extractor to state what would refute a claim is the direct structural negation of a Barnum statement: "you value clean code" has no honest `falsifiedBy`, so it dies at the schema rather than at the gate.
+
+Style categories render as **measured proxies only** — median prompt length, imperative-mood ratio, correction phrasings with quotes. A bare adjective without an operational definition and a count is a schema violation, because those are exactly the claims that score unfalsifiable and blow the 15% budget.
+
+## Procedure
+
+### 1. Blind pass
+
+`report first-run --blind` renders statements and quantities with **evidence withheld**. Score every claim cold.
+
+This separates two questions that are easy to conflate: *do I recognise this as true about myself* (the product moment) and *does the evidence actually support it* (extraction correctness). A horoscope passes precisely when the two are answered together.
+
+### 2. Open pass
+
+Open the full report. Adjudicate disputed claims against their evidence. A claim scored true blind but whose evidence does not support it becomes **false** — this is an extraction bug, and the blind pass is what surfaces it.
+
+### 3. Decoy check
+
+The renderer injects **4–6 machine-perturbed decoys** — real claims, altered — excluded from the 70/15 arithmetic and scored alongside everything else. This is the only check in the protocol that tests the *reader* rather than the extractor. Without it, criterion 6 is a self-administered exam with the answers in the room.
+
+**Which decoy goes in which pass is the part that has to be right.** An earlier draft put all decoys in the blind pass, which is unsound: a count-decoy in the blind pass shows a number with no evidence, and rejecting "27 of 963" in favour of the unseen true "54 of 963" would require recalling a statistic about three weeks of your own history that the protocol has deliberately withheld. That check punishes the reader for an impossible task, so it fires constantly and the void rule below becomes noise.
+
+| Decoy type | Pass | Why it belongs there |
+|---|---|---|
+| **Polarity inverted** — "you prefer X" where the corpus says not-X | **Blind** | You have direct introspective access to your own preferences. No evidence needed to reject it. |
+| **Count halved** | **Open** | The evidence refs carry the real count. Accepting a halved count *with contradicting evidence visible* is unambiguous non-checking. |
+| **Project set swapped** | **Open** | Same reasoning — the refs name the projects. |
+
+> **If a count-decoy or project-decoy is marked "true" in the open pass, `report score` exits non-zero and refuses to print a gate verdict at all.**
+
+Not "reports it separately". Not "flags it for consideration". The tally is **not computed**, because a reader who accepts a claim contradicted by evidence sitting in front of them is agreeing with plausibility, and under those conditions the measurement carries no information regardless of what percentage the real claims scored. A gate a human can look past is not a gate; an exit code that blocks closing the beads issue is.
+
+Recovery: re-score after a break, or hand the report to a second reader. If a second reader is ever available, that is the preferred path for H3 — it is strictly stronger than any self-check.
+
+**On "sealed".** The manifest is written to `data/` under a filename derived from a seed the renderer prints only *after* `report score` runs. This is a speed bump, not a commitment scheme: the author owns the machine, the code, and the seed, and could defeat it trivially. It is worth having because the failure mode being defended against is inattention, not fraud — but it should not be described as a guarantee it cannot provide.
+
+### 4. Tally
+
+`report score` parses the checkbox block and **first** checks the decoys. If any count- or project-decoy was marked true, it exits non-zero having printed only that fact — no percentages, no verdict. Otherwise it computes %true / %false / %unfalsifiable over non-decoy claims and evaluates the gate.
+
+The ordering is the enforcement. A tool that prints "gate passed (note: 2 decoys accepted)" invites reading past the parenthetical.
+
+## If the gate fails
+
+Triage every failed claim into exactly one bucket, then act:
+
+| Bucket | Symptom | Action |
+|---|---|---|
+| **(a) Extraction bug** | Count wrong, evidence dangling, excerpt mismatched | Fix the extractor, re-run. The claim was never the problem. |
+| **(b) Overgeneralisation** | Evidence resolves and is real, but the claim says more than the evidence supports | Tighten the extractor's prompt or threshold. Re-run. |
+| **(c) Structurally unfalsifiable** | The category cannot produce claims with an honest `falsifiedBy` | Drop the category from the default report and write an ADR saying why. |
+
+Bucket (c) is a legitimate outcome, not a defeat. A report of four falsifiable categories is worth more than six categories where two are horoscopes.
+
+Without this table pre-committed, a 55%-true result becomes either a demoralising dead end or a quietly renegotiated threshold. With it, the result is actionable.
+
+## Shift it left
+
+Criterion 6 fails at human-read time, at the very end, after all engineering is "done". That is the worst possible place to discover the claim format is wrong.
+
+So it is exercised early: as soon as the `standing-preferences` extractor works — **before** the LLM-heavy extractors exist — render a mini-report of that one category and run this entire protocol on its ~10 claims, decoys included.
+
+`standing-preferences` is the most falsifiable category (every claim is a count over a date range across named projects). If it scores badly, the claim constraints get tightened before the pattern is replicated across five more extractors. Cost: an afternoon. Value: the difference between one prompt-tuning cycle and six.
+
+## The standing rule
+
+> **Gate thresholds and definitions may only change in a commit that predates the measurement they gate.**
+
+One person is author, labeler, and judge of criteria 2, 4, and 6. The pressure to reinterpret a near-miss is structural, not a character flaw, and it is best handled by making the reinterpretation mechanically visible: a threshold changed after a measurement shows up in `git log` as exactly what it is.
