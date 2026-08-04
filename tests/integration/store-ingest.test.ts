@@ -125,6 +125,46 @@ describe('openStore', () => {
       store.close()
     })
 
+    it('counts files SEEN and files PARSED as different numbers', () => {
+      // `files.parsed` was read by corpusStats and written by nothing, so
+      // filesParsed reported 0 for every run — and no test noticed, because
+      // none asserted on it. Criterion 1 requires the two as separate numbers
+      // and warns that collapsing them "invites someone to fix a false
+      // mismatch by loosening the check"; a permanently-zero column is worse
+      // than collapsed, since it is a mismatch with no cause.
+      //
+      // Three files inventoried, one parsed — the shape of a default scan,
+      // which inventories every depth and parses only depth 1. Asserting
+      // 3-vs-1 rather than "parsed > 0" is what distinguishes this from a
+      // fix that sets the flag at inventory time and makes both columns
+      // agree by construction.
+      const store = openStore({ path: makeTempDbPath() })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+
+      const parsedFile = makeFile()
+      const seenOnly = [
+        makeFile({ path: '/p/s1/subagents/a.jsonl', depth: 3, kind: 'subagent' }),
+        makeFile({ path: '/p/s1/subagents/a/subagents/b.jsonl', depth: 5, kind: 'subagent' }),
+      ]
+      for (const file of [parsedFile, ...seenOnly]) store.ingest.recordInventory(runId, file)
+
+      expect(store.query.corpusStats().filesSeen).toBe(3)
+      expect(store.query.corpusStats().filesParsed).toBe(0)
+
+      store.ingest.loadSession(runId, makeBundle(parsedFile))
+
+      const stats = store.query.corpusStats()
+      expect(stats.filesSeen).toBe(3)
+      expect(stats.filesParsed).toBe(1)
+
+      // A re-inventory must not un-parse it: upsertFile touches the row, and
+      // `parsed` has to survive that.
+      store.ingest.recordInventory(runId, parsedFile)
+      expect(store.query.corpusStats().filesParsed).toBe(1)
+
+      store.close()
+    })
+
     it('loadSession followed by a rescan produces identical row counts (idempotency, criterion 3)', () => {
       const store = openStore({ path: makeTempDbPath() })
       const file = makeFile()

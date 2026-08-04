@@ -186,6 +186,23 @@ function createIngestApi(db: Database.Database): IngestApi {
     'SELECT id FROM files WHERE path = ?',
   )
 
+  /**
+   * Marks a file as PARSED, as opposed to merely inventoried.
+   *
+   * Deliberately not folded into `upsertFile`, which runs for every file at
+   * every depth — that is "files seen". This runs only inside `loadSession`,
+   * which runs only for files actually parsed, roughly a quarter of them under
+   * default depth gating. Success criterion 1 requires the two to be reported
+   * as separate numbers and warns that collapsing them "invites someone to fix
+   * a false mismatch by loosening the check", so setting the flag at inventory
+   * time would make the columns agree by construction and quietly retire the
+   * check.
+   *
+   * Never reset to 0: a file parsed by an earlier run stays parsed, and a
+   * re-scan that skips it on `shouldParse` has not un-parsed it.
+   */
+  const markFileParsed = db.prepare<[id: number]>('UPDATE files SET parsed = 1 WHERE id = ?')
+
   const deleteSession = db.prepare<[sessionId: string]>('DELETE FROM sessions WHERE id = ?')
 
   const insertSession = db.prepare<
@@ -327,6 +344,11 @@ function createIngestApi(db: Database.Database): IngestApi {
             `loadSession called for ${bundle.file.path} before recordInventory`,
           )
         }
+
+        // Reaching this point means the file was parsed, not merely seen —
+        // inside the transaction so a crash mid-load cannot leave a file
+        // flagged parsed with no session rows to show for it.
+        markFileParsed.run(fileRow.id)
 
         // DELETE cascades to records/prompts/turns via ON DELETE CASCADE in
         // the schema; label_items/labels are NOT children of sessions, so a
