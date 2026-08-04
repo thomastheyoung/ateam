@@ -1,0 +1,200 @@
+import type { ProjectDir, RecordUuid, SessionId } from './ids.ts'
+import type { TokenUsage } from './tokens.ts'
+
+/**
+ * The normalized corpus vocabulary — what flows from `corpus/` to everything
+ * downstream.
+ *
+ * Raw JSONL shapes are NOT here. Those are Zod schemas private to
+ * `corpus/schema.ts`, because they change whenever Claude Code changes and no
+ * other module should be coupled to them. What crosses the boundary is
+ * normalized, and carries its verdicts already computed.
+ */
+
+/**
+ * How a user record entered the transcript.
+ *
+ * The three human values are the entire basis of the human-prompt filter.
+ * `unknown` covers both an absent field and a value not seen before — the
+ * latter must not be an error, since Claude Code adds these between versions.
+ */
+export type PromptSource = 'typed' | 'queued' | 'suggestion_accepted' | 'sdk' | 'system' | 'unknown'
+
+export const HUMAN_PROMPT_SOURCES: ReadonlySet<PromptSource> = new Set<PromptSource>([
+  'typed',
+  'queued',
+  'suggestion_accepted',
+])
+
+/**
+ * A user-role record, normalized.
+ *
+ * `isHuman` and `onFinalPath` are computed once, inside `corpus/`, and carried.
+ * No downstream module re-derives them. That is the single most important
+ * property of this type: the 25x human-prompt overcount and the abandoned-
+ * branch double-count can each only be made in one place.
+ */
+export interface Prompt {
+  readonly uuid: RecordUuid
+  readonly sessionId: SessionId
+  readonly projectDir: ProjectDir
+  /** Extracted text. For array content, text blocks joined by newline. */
+  readonly text: string
+  readonly source: PromptSource
+  readonly originKind: string | null
+  /** Did a person type this? See `humanPromptText` in the spec. */
+  readonly isHuman: boolean
+  /** Is this on the path to the session's final leaf, or an abandoned branch? */
+  readonly onFinalPath: boolean
+  readonly isSidechain: boolean
+  readonly timestamp: string
+  readonly gitBranch: string | null
+  readonly cwd: string | null
+}
+
+/** An assistant record, normalized. Carries the four token counts. */
+export interface Turn {
+  readonly uuid: RecordUuid
+  readonly sessionId: SessionId
+  readonly model: string
+  readonly usage: TokenUsage
+  readonly timestamp: string
+}
+
+/**
+ * A node in the conversation tree. Bodies are not retained here — prompt text
+ * lives in `Prompt`, token counts in `Turn`, and everything else is discarded.
+ * Persisting 1.2GB of tool-result bodies would double disk and scan time for
+ * no M0 consumer.
+ */
+export interface RecordSkeleton {
+  readonly uuid: RecordUuid
+  readonly parentUuid: RecordUuid | null
+  readonly type: string
+  readonly timestamp: string | null
+  readonly isSidechain: boolean
+  readonly onFinalPath: boolean
+}
+
+/**
+ * Depth below `~/.claude/projects/`, which is meaningful rather than
+ * incidental: depth 1 is a top-level session where a human types, and depths
+ * 3 and 5 are subagent transcripts with no human in the loop.
+ *
+ * A plain `number`, not the union `1 | 3 | 5`. Those are the only depths
+ * observed today, but the union would make a deeper nesting an unrepresentable
+ * state in a module whose whole philosophy is that corpus surprises are values
+ * — and the corpus grew seven record types in the days between this being
+ * specified and implemented. An unexpected depth is reported, never fatal.
+ */
+export type CorpusDepth = number
+
+/** The depths seen today. Anything else is reported, not rejected. */
+export const KNOWN_DEPTHS: readonly number[] = [1, 3, 5]
+
+export interface CorpusFile {
+  readonly path: string
+  readonly projectDir: ProjectDir
+  readonly depth: CorpusDepth
+  readonly kind: 'session' | 'subagent'
+  /** For subagent transcripts, the owning session — derived from the path. */
+  readonly parentSessionId: SessionId | null
+  readonly sizeBytes: number
+  readonly mtimeMs: number
+}
+
+/**
+ * Something surprising in the corpus. These are VALUES, not exceptions.
+ *
+ * Corpus data is untrusted and changes between Claude Code versions, so
+ * `scanCorpus` has a throws-nothing contract for data problems: a caller
+ * cannot "handle" a corpus exception because none exists to catch, and must
+ * instead consume anomalies from the stream. That is what makes `corpus stats`
+ * able to report them, and what keeps one corrupt line in 1.2GB from halting
+ * a scan.
+ */
+export type AnomalyKind =
+  | 'corrupt-line'
+  | 'unknown-record-type'
+  | 'schema-mismatch'
+  | 'missing-leaf'
+  | 'orphan-record'
+  | 'cycle'
+  | 'duplicate-uuid'
+  | 'unexpected-depth'
+  | 'multiple-session-ids'
+
+export interface ScanAnomaly {
+  readonly kind: AnomalyKind
+  readonly file: string
+  readonly line: number | null
+  /**
+   * Which field was rejected, for `schema-mismatch`. A structured field rather
+   * than prose inside `detail`, because `corpus stats` must rank rejection
+   * reasons per field — and ranking by parsing free text would mean two agents
+   * inventing a shared string format.
+   */
+  readonly field: string | null
+  readonly detail: string
+}
+
+/**
+ * Everything parsed from one transcript file — the corpus/store seam.
+ *
+ * `prompts` contains ALL user records including machine-authored ones, each
+ * flagged. Filtering happens by reading `isHuman`, never by omission, so that
+ * `corpus stats` can report the ratio and `corpus verify` can check it.
+ */
+export interface SessionBundle {
+  readonly file: CorpusFile
+  readonly sessionId: SessionId
+  readonly claudeCodeVersion: string | null
+  /** From the last `last-prompt` record in file order. Null when absent. */
+  readonly leafUuid: RecordUuid | null
+  readonly records: readonly RecordSkeleton[]
+  readonly prompts: readonly Prompt[]
+  readonly turns: readonly Turn[]
+  /** Per-type counts for records with no `uuid`, plus unrecognised types. */
+  readonly unknownTypeCounts: Readonly<Record<string, number>>
+  readonly anomalies: readonly ScanAnomaly[]
+}
+
+export interface ScanSummary {
+  readonly filesSeen: number
+  readonly filesParsed: number
+  readonly filesSkipped: number
+  /** Per-depth breakdown, so a wrong-glob-depth bug points at the depth. */
+  readonly filesByDepth: Readonly<Record<number, number>>
+  readonly sessions: number
+  readonly projects: number
+  readonly humanPrompts: number
+  readonly totalUserRecords: number
+  readonly unknownTypeCounts: Readonly<Record<string, number>>
+  readonly anomalyCounts: Readonly<Record<AnomalyKind, number>>
+  readonly elapsedMs: number
+}
+
+/**
+ * The scan event stream.
+ *
+ * `inventory` is emitted for EVERY file at EVERY depth, always — even without
+ * `--full`. Success criterion 1 compares `corpus stats` to an independent
+ * `find` count, which sees all ~2,500 files, so discovery always walks the
+ * whole tree and only *parsing* is depth-gated.
+ */
+export type ScanEvent =
+  | { readonly kind: 'inventory'; readonly file: CorpusFile }
+  | { readonly kind: 'session'; readonly bundle: SessionBundle }
+  | { readonly kind: 'done'; readonly summary: ScanSummary }
+
+export interface ScanOptions {
+  /** Defaults to `~/.claude/projects`. */
+  readonly root: string
+  readonly since?: string
+  /** Parse subagent transcripts at depths 3 and 5, not just inventory them. */
+  readonly parseSubagents: boolean
+  /** Bounded file concurrency. 8 measured as the point of diminishing returns. */
+  readonly concurrency: number
+}
+
+export const DEFAULT_CONCURRENCY = 8

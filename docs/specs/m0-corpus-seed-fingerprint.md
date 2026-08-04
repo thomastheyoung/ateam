@@ -360,6 +360,8 @@ Test the 11 combinations that actually occur, plus the constructed cells that di
 
 That last row is the one worth building the table around. `sdk` with `origin.kind: human` is the combination that an OR-instead-of-AND implementation, or one that trusts `origin` alone, gets wrong. It occurs three times in 1.2GB. Constructed rows should extend it: `typed` with a non-human origin, and a human origin with an array carrying no text block.
 
+**The sample draws from final-path human prompts only.** Abandoned-branch prompts are text the author rewound and replaced, so labeling them would score M1's classifier against retracted input. This narrows the denominator of the labeled set and is therefore recorded rather than left to the implementer.
+
 **The evaluation set is the real quality gate.** ~200 hand-labeled prompts, sampled reproducibly by seed, labeled by the author. Every M1 classifier scores precision and recall against it. M0's job is to produce it, not to use it. Label schema follows the idea doc's measured taxonomy: is-feedback (bool), executable / judged / one-off, cross-project (bool), process vs output, polarity.
 
 The idea doc's own numbers came from 4 independent agents over a 320-prompt sample. That machine pass is reproducible as a baseline, but the hand-labeled set is what M1 is scored against — a classifier scored against another classifier's labels measures agreement, not correctness.

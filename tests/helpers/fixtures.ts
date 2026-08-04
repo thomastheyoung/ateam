@@ -33,6 +33,15 @@ export function corpusFixture(...segments: readonly string[]): string {
 }
 
 /**
+ * Reads a file from `src/`, for tests that exercise a non-TypeScript artifact
+ * — currently only `store/schema.sql`. Separate from `readFixture` so that
+ * helper's paths stay confined to `fixtures/`.
+ */
+export function readSourceFile(...segments: readonly string[]): string {
+  return fs.readFileSync(resolve(HERE, '..', '..', 'src', ...segments), 'utf8')
+}
+
+/**
  * Existence check, for tests that assert something is *absent* — notably the
  * isolation test proving the real corpus is invisible under the sandboxed HOME.
  * Routed through this module so `node:fs` stays restricted in ordinary tests.
