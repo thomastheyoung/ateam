@@ -14,9 +14,10 @@
   },
   "scripts": {
     "ateam": "node --experimental-strip-types src/cli/index.ts",
-    "build": "tsc --build && chmod +x dist/cli/index.js",
+    "build": "tsc --build && node scripts/copy-assets.mjs && chmod +x dist/cli/index.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "golden:update": "node scripts/golden-update.mjs",
     "guard": "node scripts/privacy-guard.mjs",
     "hooks:install": "node scripts/install-hooks.mjs",
     "lint": "eslint . --max-warnings 0",

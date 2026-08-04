@@ -36,8 +36,20 @@ pre-push:
     - name: privacy
       run: node scripts/privacy-guard.mjs --all
 
+    # Duplicate migration numbers are the one five-agent failure that git
+    # cannot surface: two branches each adding 0002_*.sql have different
+    # filenames, so they merge cleanly with no conflict and apply in whichever
+    # order each machine happens to run them. Catching that only in CI means
+    # catching it after the push that created it.
+    - name: migrations
+      run: node scripts/check-migrations.mjs
+
     - name: typecheck
       run: pnpm typecheck
 
+    # Coverage, not plain `pnpm test`. The two commands are different gates,
+    # and running the weaker one locally while CI runs the stronger one is how
+    # a red build stays invisible: coverage thresholds failed on main for an
+    # entire phase because pre-push never evaluated them.
     - name: test
-      run: pnpm test
+      run: pnpm test:coverage

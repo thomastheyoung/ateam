@@ -34,7 +34,8 @@ export function corpusFixture(...segments: readonly string[]): string {
 
 /**
  * Reads a file from `src/`, for tests that exercise a non-TypeScript artifact
- * — currently only `store/schema.sql`. Separate from `readFixture` so that
+ * — currently only `store/migrations/0001_init.sql`. Separate from
+ * `readFixture` so that
  * helper's paths stay confined to `fixtures/`.
  */
 export function readSourceFile(...segments: readonly string[]): string {

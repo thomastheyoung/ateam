@@ -1,10 +1,21 @@
 -- ateam M0 schema, migration 0001.
 --
+-- This file IS the canonical schema. It was previously duplicated as
+-- src/store/schema.sql; that copy is gone, because two identical files with
+-- nothing enforcing their agreement is drift with extra steps — it goes wrong
+-- at migration 0002, when someone updates one of them.
+--
 -- Pragmas are set on open, not here: journal_mode=WAL, synchronous=NORMAL,
 -- foreign_keys=ON.
 --
 -- No module outside src/store/ contains a SQL string. That single rule is what
 -- lets the schema evolve during the build without breaking four other agents.
+--
+-- NOTE FOR THE MIGRATION RUNNER: `tsc --build` copies no non-TS assets, so
+-- this file reaches dist/ only via scripts/copy-assets.mjs in `pnpm build`.
+-- Without that step the binary at dist/cli/index.js — which package.json
+-- `bin` points at — cannot read its own schema, and nothing in CI notices,
+-- because CI compiles the binary but never executes it.
 
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,

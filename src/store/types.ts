@@ -5,6 +5,7 @@ import type {
   FingerprintPayload,
   Label,
   LabelSetId,
+  Logger,
   Prompt,
   RevisionId,
   SampleItem,
@@ -97,6 +98,23 @@ export interface IngestApi {
 
 export interface QueryApi {
   corpusStats(): CorpusStats
+  /**
+   * Ordered by `(session_id, uuid)` ascending. The ordering is part of the
+   * contract, not an artifact of the query plan.
+   *
+   * Criterion 3 requires `label sample --seed 42` to be byte-identical across
+   * runs and machines, and a seeded shuffle is only reproducible if its input
+   * order is. SQLite returns rows in whatever order the chosen index yields,
+   * which for a `humanOnly` filter tracks rowid allocation — that is, the
+   * order the filesystem walk happened to produce. Reproducible on a fresh
+   * database, and quietly not reproducible once the corpus grows and the
+   * planner picks differently.
+   *
+   * `label/sample.ts` sorts again before shuffling anyway. The redundancy is
+   * deliberate: it costs O(n log n) on ~1k rows and removes the entire class
+   * of bug where a future query-plan change silently breaks a byte-identity
+   * guarantee that no test on this method would notice.
+   */
   prompts(filter: PromptFilter): readonly Prompt[]
   /** Depth-1 rows in `prompts`, the denominator of the verify harness's band. */
   depth1UserRecordCount(): number
@@ -107,10 +125,37 @@ export interface QueryApi {
 }
 
 export interface LabelApi {
+  /**
+   * Freezes a drawn sample and returns the id the STORE assigned.
+   *
+   * `spec.id` is ignored. It exists on `SampleSpec` so a spec read back from
+   * disk can round-trip, not so a caller can choose an id — `label_sets.id` is
+   * an INTEGER PRIMARY KEY and the database is the only thing positioned to
+   * guarantee uniqueness. Three sources could plausibly own this (the optional
+   * field, this return value, the column), which is exactly why it is written
+   * down: two implementations picking differently fails on the SECOND `label
+   * sample` invocation, not the first.
+   */
   createSample(spec: SampleSpec, items: readonly SampleItem[]): LabelSetId
-  /** Reads the FROZEN sample: text and hash come from label_items, not prompts. */
+  /**
+   * Reads the FROZEN sample: text and hash come from label_items, not prompts.
+   *
+   * Ordered by `position` ascending. A resumed labeling session must present
+   * prompts in the same sequence it started with, so position is part of the
+   * reproducibility guarantee rather than a display detail.
+   */
   sampleItems(labelSetId: LabelSetId): readonly SampleItem[]
+  /**
+   * Inserts or replaces, keyed on `(labelSetId, promptUuid, labeler)`.
+   *
+   * Calling twice for the same key leaves exactly one row carrying the second
+   * call's values. This is what makes the TUI resumable and what lets human
+   * and machine labels coexist for one prompt: they differ in `labeler`, so
+   * they are different rows and a machine pass can never overwrite ground
+   * truth.
+   */
   upsertLabel(labelSetId: LabelSetId, label: Label): void
+  /** All labelers when `labeler` is omitted; otherwise that labeler's rows only. */
   labels(labelSetId: LabelSetId, labeler?: string): readonly Label[]
 }
 
@@ -165,5 +210,36 @@ export interface Store {
   readonly query: QueryApi
   readonly labels: LabelApi
   readonly revisions: RevisionStore
+  /** Idempotent. Calls on a closed store raise `FatalError('store-corruption')`. */
   close(): void
 }
+
+/**
+ * How a store is opened. `path` accepts `':memory:'`, which is what makes a
+ * contract test cheap enough to run against every implementation.
+ */
+export interface StoreOptions {
+  readonly path: string
+  readonly logger?: Logger
+  /** Opens without applying migrations. For inspection tools, not the pipeline. */
+  readonly readonly?: boolean
+}
+
+/**
+ * The factory's shape, declared here and implemented in `db.ts`.
+ *
+ * A type alias rather than a function declaration, deliberately: this file is
+ * the shared contract surface, and a value exported from it would mean the
+ * store agent editing a file every other agent imports. The alias lets
+ * `db.ts` own the implementation while this file stays type-only.
+ *
+ * Note what is absent — the `better-sqlite3` `Database` never appears in any
+ * signature here. Leaking it would let callers reach around `Store` and issue
+ * their own SQL, breaking the rule stated at the top of this file that no
+ * module outside `src/store/` contains a SQL string.
+ *
+ * Opening applies pragmas (WAL, synchronous=NORMAL, foreign_keys=ON) and then
+ * any pending migrations, synchronously. A migration failure is
+ * `FatalError('migration-failure')` — our data, so violations are fatal.
+ */
+export type OpenStore = (options: StoreOptions) => Store

@@ -9,7 +9,7 @@ import { makeTempDbPath } from '../helpers/tmp.ts'
  * were real, reproduced, and fixed — not hypotheticals.
  */
 
-const SCHEMA = readSourceFile('store', 'schema.sql')
+const SCHEMA = readSourceFile('store', 'migrations', '0001_init.sql')
 
 function freshDb(): Database.Database {
   const db = new Database(makeTempDbPath('schema'))

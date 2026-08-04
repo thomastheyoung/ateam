@@ -103,11 +103,14 @@ src/
     fs.ts            The ONLY importer of node:fs. Opens read-only.
     lines.ts         Buffer-based JSONL line splitting
     walk.ts          Filesystem traversal, depth-aware
+    text.ts          humanPromptText, extractText, promptSha256. The filter,
+                     owned in one place because four modules need it.
     normalize.ts     Raw record -> canonical Prompt / Turn / Session
     filter.ts        Human-authored prompt detection (see Domain rules)
   store/           SQLite: migrations, queries, CoW revision machinery
-    migrations/      Numbered, forward-only .sql files
-    schema.sql       Current canonical schema
+    migrations/      Numbered, forward-only .sql files. 0001_init.sql IS the
+                     canonical schema; there is no second copy.
+    db.ts            openStore: pragmas, migrations, the four sub-APIs
     cow.ts           Bitemporal revision read/write
   llm/             Classifier interface + live and recorded implementations (ADR-0002)
   label/           Sampling, terminal labeling UI, agreement stats
@@ -187,7 +190,10 @@ export function humanPromptText(record: UserRecord): string | null {
   if (!record.promptSource || !HUMAN_SOURCES.has(record.promptSource)) return null
 
   const { content } = record.message
-  if (typeof content === 'string') return content.length > 0 ? content : null
+  if (typeof content === 'string') {
+    const trimmed = content.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
 
   // Array content: a typed prompt with attachments (pasted screenshots).
   // Concatenate the text blocks in order; non-text blocks carry no prompt.
@@ -207,6 +213,10 @@ export function humanPromptText(record: UserRecord): string | null {
 Treating array content as non-human loses 0.72% recall. That magnitude is the reason this is spelled out rather than left to the implementer: seven missing prompts across 1.2GB is wrong, but a 50-record spot-check would very likely see none of them. It is exactly the size of error that ships.
 
 **Prompt text extraction is defined once, here, and shared.** The normalizer stores this text, and the labeling tool hashes it to detect misalignment. If the two disagree about whether to join blocks with a newline or trim the result, every label row fails its checksum. The rule: concatenate `text` blocks in document order joined by `\n`, trim, and treat empty as not-a-prompt. Non-text blocks contribute nothing — the `[Image #N]` marker a human sees is rendered by Claude Code, not stored in the record.
+
+**Trimming applies to both content shapes, and the snippet above was corrected to say so.** An earlier draft trimmed only the array branch, so `"  hi  "` as a string and `[text("  hi  ")]` as an array — the same prompt as far as the human who typed it is concerned — produced different text and therefore different SHA-256 values. That is the checksum misalignment this paragraph exists to prevent, reintroduced by the reference implementation itself. The rule in prose was always "trim"; only the code disagreed. See correction 8.
+
+**This function lives in `src/corpus/text.ts` and nowhere else.** It is not the normalizer's to own: three Phase 1 workstreams and Phase 2 all need it, and the filter below is a three-way AND whose other two clauses are stated separately, which makes it easy to implement half the rule and believe it is the whole one. `humanPromptText` takes structural fields rather than a Zod-inferred record, so `corpus/schema.ts` can depend on it without it depending back.
 
 Conventions:
 
@@ -454,6 +464,10 @@ Measured on 2026-08-03; recorded so the source docs can be updated rather than q
 6. **Seven record types were missing and thirteen carry no `uuid`.** See the domain rules above and ADR-0003. This is the correction with the most schema impact — a `uuid` primary key spanning all record types would reject the majority of them.
 
 7. **The `iterations` array is redundant, and guessing otherwise would have doubled every token figure.** Measured, not reasoned. See ADR-0003.
+
+8. **This spec's own reference implementation of `humanPromptText` trimmed array content but not string content.** The prose beside it said "trim" without qualification, so the code and the paragraph describing it disagreed. The consequence is narrow and severe: identical human input reaching the corpus in the two different content shapes would hash differently, and `labels.prompt_sha256` would fail for reasons no one could trace back to a whitespace rule. Corrected above to trim both. This is a change to the human-prompt filter definition — the "Ask first" list names that explicitly — so it is recorded here rather than absorbed into an implementation.
+
+9. **`schema.sql` and `migrations/` were listed as separate artifacts.** They are one: `src/store/migrations/0001_init.sql` is the canonical schema, and the duplicate is gone. Two files with identical content and nothing enforcing their agreement is drift with extra steps, and it goes wrong at migration 0002 when someone updates one of them. Note also that `tsc --build` copies no `.sql`, so `pnpm build` runs `scripts/copy-assets.mjs` — without it the binary `package.json` points at cannot read its own schema, and no gate notices, because CI builds the binary but never runs it.
 
 ## Open questions
 

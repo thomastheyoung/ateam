@@ -54,6 +54,23 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # Compiling the binary is not the same as it working. `tsc --build`
+      # copies no non-TS assets, so the migration .sql reached dist/ only via
+      # scripts/copy-assets.mjs — and for a whole phase nothing would have
+      # noticed it missing, because every gate stopped at compilation while
+      # `pnpm ateam` ran from src/ and worked fine.
+      #
+      # Exit 2 is the CLI's usage code, which is what a bare invocation should
+      # return. Anything else — a missing asset, a bad import, a crash on
+      # startup — fails here instead of at a user's first run.
+      - name: Built CLI starts
+        run: |
+          node dist/cli/index.js; status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "built CLI exited $status, expected 2 (usage)" >&2
+            exit 1
+          fi
+
       # Migrations are forward-only and numbered; a PR that reuses a number
       # already on main would apply in a different order for different people.
       - name: Migration numbering
