@@ -12,7 +12,7 @@ import {
 } from '../../src/domain/index.ts'
 import type { LogFields, Logger } from '../../src/domain/logging.ts'
 import type { LabelApi, PromptFilter, QueryApi } from '../../src/store/types.ts'
-import { runSampleDraw, type SampleDrawDeps } from '../../src/app/sample.ts'
+import { runSampleDraw, serializeSampleMeta, type SampleDrawDeps } from '../../src/app/sample.ts'
 import { drawSampleFromStore, serializeSample } from '../../src/label/sample.ts'
 
 /**
@@ -336,5 +336,70 @@ describe('serializeSample cross-check (sanity, not a re-test of label/sample.ts)
     )
     const parsedBack = JSON.parse(result.artifactJson) as { items: unknown[] }
     expect(parsedBack.items).toHaveLength(4)
+  })
+})
+
+describe('serializeSampleMeta (ateam-cim.43)', () => {
+  const sampleMeta = {
+    schemaVersion: 1 as const,
+    labelSetId: asLabelSetId(1),
+    createdAt: '2026-08-05T12:00:00.000Z',
+    dbPath: '/tmp/ateam.db',
+    spec: { n: 5, seed: 42, strategy: 'uniform' as const },
+    artifactPath: 'out/sample.json',
+    artifactSha256: 'a'.repeat(64),
+  }
+
+  it('is pure: the same input produces byte-identical output on repeated calls', () => {
+    // Kills: any hidden dependency on `new Date()`, `Math.random`, or other
+    // ambient state sneaking into the function despite the injected fields.
+    const first = serializeSampleMeta(sampleMeta)
+    const second = serializeSampleMeta(sampleMeta)
+    expect(first).toBe(second)
+  })
+
+  it('serializes with 2-space indent and a trailing newline, matching serializeSample', () => {
+    // Kills: a compact JSON.stringify (no indent argument) or a missing
+    // trailing newline, either of which would make this file's format
+    // disagree with serializeSample's and machine-pass's bandJson.
+    const json = serializeSampleMeta(sampleMeta)
+    expect(json.endsWith('\n')).toBe(true)
+    expect(json).toBe(`${JSON.stringify(sampleMeta, null, 2)}\n`)
+  })
+
+  it('emits keys in the fixed declaration order', () => {
+    // Kills: a reordering of SampleMeta's fields (or building the object via
+    // spread from an unordered source) that would silently change the byte
+    // stream even though the parsed value stays deep-equal.
+    const json = serializeSampleMeta(sampleMeta)
+    const parsed = JSON.parse(json) as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual([
+      'schemaVersion',
+      'labelSetId',
+      'createdAt',
+      'dbPath',
+      'spec',
+      'artifactPath',
+      'artifactSha256',
+    ])
+  })
+
+  it('the injected createdAt timestamp appears verbatim, never recomputed', () => {
+    // Kills: a `new Date().toISOString()` call inside serializeSampleMeta
+    // that would ignore the injected value (or worse, call the real clock).
+    const json = serializeSampleMeta(sampleMeta)
+    expect(json).toContain('"createdAt": "2026-08-05T12:00:00.000Z"')
+  })
+
+  it('carries labelSetId, dbPath, artifactPath, and artifactSha256 through unchanged', () => {
+    // Kills: a typo'd field name or a value substitution (e.g. hashing
+    // dbPath instead of the artifact) that unit tests on the CLI wiring
+    // alone might not catch as clearly as a direct field-by-field check.
+    const parsed = JSON.parse(serializeSampleMeta(sampleMeta)) as Record<string, unknown>
+    expect(parsed.labelSetId).toBe(1)
+    expect(parsed.dbPath).toBe('/tmp/ateam.db')
+    expect(parsed.artifactPath).toBe('out/sample.json')
+    expect(parsed.artifactSha256).toBe('a'.repeat(64))
+    expect(parsed.spec).toEqual({ n: 5, seed: 42, strategy: 'uniform' })
   })
 })

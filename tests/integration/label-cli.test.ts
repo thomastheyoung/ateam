@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as dbModule from '../../src/store/db.ts'
@@ -5,11 +6,18 @@ import { openStore } from '../../src/store/db.ts'
 import { scanCorpus } from '../../src/corpus/normalize.ts'
 import { runScan, type ScanDeps, type ScanSink } from '../../src/app/scan.ts'
 import { READER_VERSION, buildArgsJson } from '../../src/app/reader-version.ts'
-import { silentLogger } from '../../src/domain/logging.ts'
+import * as loggingModule from '../../src/domain/logging.ts'
+import { silentLogger, type Logger, type LogFields } from '../../src/domain/logging.ts'
 import { DEFAULT_CONCURRENCY, EXIT_OK, asLabelSetId } from '../../src/domain/index.ts'
 import type { ScanOptions } from '../../src/domain/corpus.ts'
 import { fixturePath } from '../helpers/fixtures.ts'
-import { makeTempDbPath, makeTempDir, withUnreadableDir, writeTempFileIn } from '../helpers/tmp.ts'
+import {
+  makeDirAt,
+  makeTempDbPath,
+  makeTempDir,
+  withUnreadableDir,
+  writeTempFileIn,
+} from '../helpers/tmp.ts'
 import { readFileBytes } from '../../src/corpus/fs.ts'
 import { runLabel } from '../../src/cli/label.ts'
 
@@ -291,6 +299,238 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     } finally {
       store.close()
     }
+  })
+
+  /**
+   * ateam-cim.43: the sibling `--out.meta.json` file that recovers the label
+   * set id after the operator's terminal is gone. `readFileBytes` throwing on
+   * a missing path (`src/corpus/fs.ts`'s `openSync(path, 'r')`) is what makes
+   * the absence assertions below actual assertions, not silent no-ops.
+   */
+  describe('label sample — meta file (ateam-cim.43)', () => {
+    it('writes a meta file beside --out whose labelSetId matches the id printed on stdout', async () => {
+      // Kills: meta written with a stale/wrong id, or the printed id and the
+      // meta's labelSetId diverging (e.g. reading persist()'s result twice,
+      // or hardcoding a value instead of using the real return).
+      const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+      const outPath = join(makeTempDir('label-cli-meta'), 'sample.json')
+      const stdout = captureStdout()
+      try {
+        const code = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '5',
+          '--seed',
+          '1',
+          '--out',
+          outPath,
+        ])
+        expect(code).toBe(EXIT_OK)
+
+        const printed = stdout.text()
+        const match = /label set id (\d+)/.exec(printed)
+        expect(match).not.toBeNull()
+        const printedId = Number(match?.[1])
+
+        const metaRaw = readFileBytes(`${outPath}.meta.json`).toString('utf8')
+        const meta = JSON.parse(metaRaw) as {
+          schemaVersion: number
+          labelSetId: number
+          dbPath: string
+          artifactPath: string
+        }
+        expect(meta.labelSetId).toBe(printedId)
+        expect(meta.schemaVersion).toBe(1)
+        expect(meta.dbPath).toBe(dbPath)
+        expect(meta.artifactPath).toBe(outPath)
+      } finally {
+        stdout.restore()
+      }
+    })
+
+    it('--no-store writes NO meta file at all', async () => {
+      // Kills: writing a meta file with `labelSetId: null` (or any meta file)
+      // under --no-store. Asserting absence, not shape, is the point — a
+      // null-id meta is a trap for a future `label report --in` reader.
+      const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+      const outPath = join(makeTempDir('label-cli-meta'), 'sample.json')
+      const stdout = captureStdout()
+      try {
+        const code = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '3',
+          '--seed',
+          '2',
+          '--out',
+          outPath,
+          '--no-store',
+        ])
+        expect(code).toBe(EXIT_OK)
+        expect(() => readFileBytes(`${outPath}.meta.json`)).toThrow()
+      } finally {
+        stdout.restore()
+      }
+    })
+
+    it('two same-seed draws write byte-identical artifacts while their metas differ in labelSetId', async () => {
+      // Kills: folding the label set id into the artifact bytes (breaking
+      // criterion 3), and any meta implementation that is byte-identical
+      // across draws (which would mean the id never actually made it in).
+      const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+      const outA = join(makeTempDir('label-cli-meta'), 'a.json')
+      const outB = join(makeTempDir('label-cli-meta'), 'b.json')
+      const stdout = captureStdout()
+      try {
+        const codeA = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '4',
+          '--seed',
+          '99',
+          '--out',
+          outA,
+        ])
+        const codeB = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '4',
+          '--seed',
+          '99',
+          '--out',
+          outB,
+        ])
+        expect(codeA).toBe(EXIT_OK)
+        expect(codeB).toBe(EXIT_OK)
+
+        const bytesA = readFileBytes(outA).toString('utf8')
+        const bytesB = readFileBytes(outB).toString('utf8')
+        expect(bytesA).toBe(bytesB)
+        expect(bytesA).not.toContain('"id"')
+
+        const metaA = JSON.parse(readFileBytes(`${outA}.meta.json`).toString('utf8')) as {
+          labelSetId: number
+        }
+        const metaB = JSON.parse(readFileBytes(`${outB}.meta.json`).toString('utf8')) as {
+          labelSetId: number
+        }
+        expect(metaA.labelSetId).not.toBe(metaB.labelSetId)
+      } finally {
+        stdout.restore()
+      }
+    })
+
+    it('artifactSha256 equals the sha256 of the bytes actually written to --out', async () => {
+      // Kills: hashing a re-serialization of spec/items instead of the exact
+      // bytes writeArtifactFile wrote — the "agree by construction, stop
+      // detecting drift" defect machine-pass.ts's sampleSha256 doc comment
+      // warns about.
+      const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+      const outPath = join(makeTempDir('label-cli-meta'), 'sample.json')
+      const stdout = captureStdout()
+      try {
+        const code = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '5',
+          '--seed',
+          '1',
+          '--out',
+          outPath,
+        ])
+        expect(code).toBe(EXIT_OK)
+
+        const artifactBytes = readFileBytes(outPath).toString('utf8')
+        const expectedSha = createHash('sha256').update(artifactBytes, 'utf8').digest('hex')
+
+        const meta = JSON.parse(readFileBytes(`${outPath}.meta.json`).toString('utf8')) as {
+          artifactSha256: string
+        }
+        expect(meta.artifactSha256).toBe(expectedSha)
+      } finally {
+        stdout.restore()
+      }
+    })
+
+    it('a meta write failure does not fail the command: the label set is still persisted and a warning is logged', async () => {
+      // Kills: throwing on a failed meta write — the exact defect that would
+      // make an operator re-run `label sample` and silently split the corpus
+      // across a second label set (label_sets has no UNIQUE on seed/n/strategy).
+      //
+      // The meta path (`${options.out}.meta.json`) always sits beside --out,
+      // so a directory-permission trick (like the unwritable-directory test
+      // below) would take down BOTH writes at once and prove nothing about
+      // meta-write-failure specifically. Instead, a DIRECTORY is pre-created
+      // at exactly the meta path: `--out` itself is an ordinary file in a
+      // writable directory and succeeds, while `writeArtifactFile(metaPath,
+      // ...)`'s `writeFileSync` hits EISDIR — a path collision, not a
+      // permissions problem — isolating the failure to the meta write alone.
+      const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+      const outDir = makeTempDir('label-cli-meta-unwritable')
+      const outPath = join(outDir, 'sample.json')
+      makeDirAt(`${outPath}.meta.json`)
+
+      const warnings: LogFields[] = []
+      const recordingLogger: Logger = {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: (_message, fields) => {
+          warnings.push(fields ?? {})
+        },
+        error: () => undefined,
+        child: () => recordingLogger,
+      }
+      const spy = vi.spyOn(loggingModule, 'createLogger').mockReturnValue(recordingLogger)
+
+      const stdout = captureStdout()
+      try {
+        const code = await runLabel([
+          'sample',
+          '--db',
+          dbPath,
+          '--n',
+          '5',
+          '--seed',
+          '1',
+          '--out',
+          outPath,
+        ])
+
+        expect(code).toBe(EXIT_OK)
+        expect(readFileBytes(outPath).toString('utf8').length).toBeGreaterThan(0)
+        // FILTERED BY PATH, NOT A BARE `warnings.length > 0`. `runSampleDraw`
+        // already warns 'sample population smaller than requested' on every
+        // draw in this file (the nested-depths fixture yields 1 item against
+        // `--n 5`), so `warnings` is non-empty BEFORE the meta write is even
+        // attempted. A bare length check therefore passes with the
+        // `logger.warn` below deleted entirely — verified: the whole suite
+        // stays green when the catch block silently swallows. That is
+        // mechanism 1 of the phase-3.2 census (something asserts less than
+        // its name implies), on the one assertion covering the only
+        // operator-facing signal this failure path emits.
+        expect(warnings.filter((fields) => fields.path === `${outPath}.meta.json`)).toHaveLength(1)
+
+        const store = openStore({ path: dbPath, readonly: true })
+        try {
+          expect(store.labels.sampleItems(asLabelSetId(1))).not.toHaveLength(0)
+        } finally {
+          store.close()
+        }
+      } finally {
+        stdout.restore()
+        spy.mockRestore()
+      }
+    })
   })
 
   /**

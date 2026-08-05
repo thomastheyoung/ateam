@@ -79,6 +79,22 @@ export function writeTempFileIn(
 }
 
 /**
+ * Creates a directory at an EXACT path, for tests that need a path collision
+ * rather than an ordinary fixture file — e.g. forcing `writeFileSync` to fail
+ * with `EISDIR` by pre-creating a directory where a file write is expected.
+ * `writeTempFileIn`/`writeTempFile` always create a FILE; neither can express
+ * "this path exists, and it is a directory," which is the one thing a
+ * meta-write-failure test (ateam-cim.43) needs that is isolated to a single
+ * path rather than an entire directory's permissions (`withUnreadableDir`
+ * denies a whole directory, which would take an adjacent sibling write down
+ * with it).
+ */
+export function makeDirAt(path: string): string {
+  mkdirSync(path, { recursive: true })
+  return path
+}
+
+/**
  * Deletes a single file under a temp root, for tests that simulate a corpus
  * file vanishing between two scans (e.g. `pruneMissingFiles` coverage). Not a
  * teardown helper — `pendingCleanup` already removes the whole tree

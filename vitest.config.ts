@@ -96,6 +96,20 @@ export default defineConfig({
         // that cannot fail.
         'src/app/review.ts': { lines: 90, branches: 85, functions: 90 },
         'src/app/review-io.ts': { lines: 90, branches: 85, functions: 90 },
+        // `label sample`'s decision layer, armed when it acquired a second
+        // exported function (`serializeSampleMeta`, ateam-cim.43). Until then
+        // it sat on the global 70% floor, which is far below what the sample
+        // draw warrants: it produces the frozen evaluation set every M1 score
+        // is measured against, and its two decisions both fail QUIETLY —
+        // `noStore` silently records nothing, and a short population warns
+        // rather than throwing (both by design, see the module). Measured at
+        // 100/100/100 before arming, per this block's stated discipline.
+        //
+        // Branches at 90, not 85, on `verify-exit.ts`'s precedent above: this
+        // module has no `instanceof`/`code ===` guards and so no unreachable
+        // defensive arms — every branch in it is reachable and directly
+        // tested, so the exemption `review.ts` earns does not apply here.
+        'src/app/sample.ts': { lines: 90, branches: 90, functions: 90 },
         // The subprocess classifier and the transport seam. Same rule as the
         // two above: a bug here is a plausible wrong answer, not a failure.
         // `cli-classifier.ts` maps a CLI envelope onto labels — a mis-parse

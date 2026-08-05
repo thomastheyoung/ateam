@@ -92,6 +92,7 @@ export function sampleUsage(): string {
     '  --n           Number of prompts to draw. Required, positive integer.',
     '  --seed        RNG seed, an integer in [0, 2^32). Required.',
     '  --out         Path to write the serialized sample artifact. Required.',
+    '                A sibling <out>.meta.json records the label set id.',
     '  --strategy    uniform (default) or stratified (by project).',
     '  --no-store    Do not record this draw as a label set in the store.',
   ].join('\n')

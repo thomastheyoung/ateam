@@ -21,7 +21,8 @@ import {
   parseSampleArgs,
 } from '../app/args.ts'
 import { UsageError, machinePassUsage, reviewUsage, sampleUsage } from '../app/usage.ts'
-import { runSampleDraw } from '../app/sample.ts'
+import { runSampleDraw, serializeSampleMeta } from '../app/sample.ts'
+import { promptSha256 } from '../corpus/text.ts'
 import { runReviewSession } from '../app/review.ts'
 import { runMachinePass } from '../app/machine-pass.ts'
 import { createClassifierFor } from '../llm/runner.ts'
@@ -79,10 +80,62 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
     writeArtifactFile(options.out, result.artifactJson)
     const labelSetId = result.persist()
 
+    // PRINTED BEFORE THE META WRITE BELOW, deliberately. This stdout line is
+    // still the operator's PRIMARY record of the id (ateam-cim.43's problem
+    // statement: it used to be the ONLY one) — the meta file is a recoverable
+    // backup, not a replacement, and it must not gate the one place the id
+    // was already reliably surfacing.
     const idLine = labelSetId === undefined ? '' : ` label set id ${String(labelSetId)},`
     process.stdout.write(
       `label sample: drew ${String(result.itemCount)} items,${idLine} wrote ${options.out}\n`,
     )
+
+    // The sibling meta file (ateam-cim.43): `${options.out}.meta.json`, i.e.
+    // APPENDED to the full --out value rather than replacing its extension.
+    // --out is not guaranteed to end in .json, so appending is collision-free
+    // by construction and keeps the pair adjacent in `ls`.
+    //
+    // `labelSetId === undefined` means --no-store: write NO meta file at all.
+    // A `labelSetId: null` field would be a trap for any future reader of
+    // this file — absence is the honest representation of "nothing was
+    // recorded," and it matches the stdout line above, which already omits
+    // the id on this same path.
+    if (labelSetId !== undefined) {
+      const metaPath = `${options.out}.meta.json`
+      try {
+        writeArtifactFile(
+          metaPath,
+          serializeSampleMeta({
+            schemaVersion: 1,
+            labelSetId,
+            createdAt: new Date().toISOString(),
+            dbPath,
+            spec: { n: options.n, seed: options.seed, strategy: options.strategy },
+            artifactPath: options.out,
+            artifactSha256: promptSha256(result.artifactJson),
+          }),
+        )
+      } catch (cause) {
+        // NON-FATAL, DELIBERATELY. The id was already printed above, so a
+        // failed meta write leaves the operator exactly as well off as they
+        // were before this change — warned on stderr, not blocked. Exiting
+        // non-zero here would be actively harmful: `label_sets` has no
+        // UNIQUE constraint on (seed, n, strategy) — twin label sets from the
+        // same seed are a normal, pinned state
+        // (label-cli.test.ts:191-229) — so an operator who reads a non-zero
+        // exit as "the draw failed, re-run" would call `label sample` again
+        // with the same flags and silently create a SECOND label set,
+        // splitting the corpus across two ids for no reason. persist()
+        // already succeeded by this point; nothing about the meta write
+        // failing should look like the draw itself failed.
+        logger.warn('failed to write sample meta file', {
+          path: metaPath,
+          labelSetId: String(labelSetId),
+          error: cause instanceof Error ? cause.message : String(cause),
+        })
+      }
+    }
+
     return EXIT_OK
   } finally {
     store.close()

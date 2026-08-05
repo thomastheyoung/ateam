@@ -95,3 +95,67 @@ export function runSampleDraw(deps: SampleDrawDeps, opts: SampleDrawOptions): Sa
       opts.noStore ? undefined : deps.labels.createSample(artifact.spec, artifact.items),
   }
 }
+
+/**
+ * The sibling meta file `label sample` writes beside `--out` (ateam-cim.43).
+ *
+ * WHY A SEPARATE FILE, NOT A NEW `label/sample.ts` FORMAT: `label/sample.ts`
+ * owns the criterion-3 byte-pinned artifact — `serializeSample`'s doc comment
+ * pins `spec.id`'s absence as part of that byte identity, and
+ * `label-cli.test.ts`'s `not.toContain('"id"')` assertion holds the artifact
+ * to it. This module could not add the label set id to that format without
+ * breaking the pin it exists to protect, so the id (and everything else an
+ * operator needs to find this draw again later) lives in a second file next
+ * to it instead. That also keeps `label/sample.ts` from acquiring a second
+ * serialization format to maintain alongside the one criterion 3 already
+ * pins.
+ *
+ * Field-by-field rationale:
+ *
+ *  - `dbPath`: label set ids are assigned PER DATABASE (`--db` is a flag,
+ *    `LabelApi.createSample`'s doc comment), so "id 3" alone is ambiguous the
+ *    moment more than one `.db` file exists. Mirrors `app/review.ts`'s guard
+ *    error (`RunReviewSessionOptions.dbPath`'s doc comment), which already
+ *    names both the id and the db path for the identical reason.
+ *  - `artifactPath`: makes `label report --in` (ateam-cim.46) recoverable
+ *    from the meta file rather than depending on an operator's memory of
+ *    which `--out` went with which id.
+ *  - `artifactSha256`: proves "the artifact file beside me is the one this
+ *    meta describes." It CANNOT distinguish twin label sets — two
+ *    same-seed draws are byte-identical by construction (criterion 3), so
+ *    their `artifactSha256` values are identical too. `labelSetId` is the
+ *    field that tells twins apart; `artifactSha256` only tells drift apart.
+ *    Hashed with `promptSha256` (`corpus/text.ts`) — the same sha256 helper
+ *    `machine-pass.ts`'s `sampleSha256` uses — over the RAW bytes the CLI
+ *    actually wrote to `--out`, never a re-serialization of `spec`/`items`,
+ *    which would agree by construction and stop detecting drift (the same
+ *    failure mode `MachineRunProvenance.sampleSha256`'s doc comment warns
+ *    against).
+ *  - `schemaVersion: 1`: costs one line now and is unaddable later without a
+ *    heuristic over old files with no version field at all. Same precedent as
+ *    `FeedbackRateBandRecord.schemaVersion` (`app/machine-pass.ts:140`).
+ */
+export interface SampleMeta {
+  readonly schemaVersion: 1
+  readonly labelSetId: LabelSetId
+  readonly createdAt: string
+  readonly dbPath: string
+  readonly spec: { readonly n: number; readonly seed: number; readonly strategy: SampleStrategy }
+  readonly artifactPath: string
+  readonly artifactSha256: string
+}
+
+/**
+ * Serializes a `SampleMeta`. PURE — no `new Date()`, no hashing, no I/O:
+ * `createdAt` and `artifactSha256` are supplied by the caller, following the
+ * `now?: () => string` injection pattern `ReviewDeps` uses
+ * (`app/review.ts:44`) so this function stays deterministic and testable
+ * without a clock or a filesystem.
+ *
+ * Same wire format as `serializeSample` (`label/sample.ts:225`) and
+ * `machine-pass.ts`'s `bandJson`: `JSON.stringify(meta, null, 2)` plus a
+ * trailing newline, so every artifact this codebase writes ends the same way.
+ */
+export function serializeSampleMeta(meta: SampleMeta): string {
+  return `${JSON.stringify(meta, null, 2)}\n`
+}
