@@ -1,0 +1,936 @@
+import { describe, expect, it } from 'vitest'
+import { runVerify } from '../../src/app/verify.ts'
+import { renderVerify } from '../../src/app/verify-render.ts'
+import type { CheckId, VerifyDeps } from '../../src/app/verify-types.ts'
+import { renderStats } from '../../src/app/stats.ts'
+import { RATES_VERSION } from '../../src/domain/tokens.ts'
+import { silentLogger } from '../../src/domain/logging.ts'
+import type { CorpusStats } from '../../src/store/types.ts'
+import { listDir, readFileBytes, statFile } from '../../src/corpus/fs.ts'
+import { makeTempDir, writeTempFileIn } from '../helpers/tmp.ts'
+
+/**
+ * `runVerify` composes three already-reviewed Wave 2 modules
+ * (`verify-independent.ts`, `verify-stats-input.ts`, `verify-types.ts`) over
+ * a hand-built corpus fixture and a hand-built `CorpusStats` literal rendered
+ * through the REAL `renderStats` (`src/app/stats.ts`) — that is what pins
+ * every check to the real producer's JSON shape rather than to a guess about
+ * it, per the task instructions.
+ *
+ * Per `bd memories test-blind-spot-pattern-seen-4x-in-phase` and
+ * `nullable-field-mutation-blindspot`: assert ABSOLUTELY before RELATIVELY,
+ * a green suite proves nothing about whether a test CAN fail, and nullable
+ * fields need both inhabitants pinned. Every scenario below that guards a
+ * real `verify.ts` line was mutation-tested by hand — revert the guarded
+ * line, confirm RED, restore — and every mutation's result is reported in
+ * this session's final summary rather than encoded as a second copy of each
+ * test.
+ */
+
+const READER_VERSION = '1.2.3-test'
+
+// ---------------------------------------------------------------------------
+// Fixture corpus construction
+// ---------------------------------------------------------------------------
+
+/** A depth-1 user record, human or not, with a token-free assistant reply omitted. */
+function userRecord(opts: {
+  readonly uuid: string
+  readonly sessionId: string
+  readonly human: boolean
+  readonly text?: string
+}): string {
+  const { uuid, sessionId, human, text = 'hello' } = opts
+  return JSON.stringify({
+    type: 'user',
+    uuid,
+    parentUuid: null,
+    sessionId,
+    timestamp: '2026-08-04T12:00:00.000Z',
+    ...(human
+      ? { promptSource: 'typed', origin: { kind: 'human' } }
+      : { promptSource: 'sdk', origin: { kind: 'tool-result' } }),
+    message: { role: 'user', content: text },
+  })
+}
+
+/** An assistant record carrying top-level `message.usage`, contributing to token sums. */
+function assistantRecord(opts: {
+  readonly uuid: string
+  readonly sessionId: string
+  readonly input: number
+  readonly output: number
+  readonly cacheCreation: number
+  readonly cacheRead: number
+}): string {
+  const { uuid, sessionId, input, output, cacheCreation, cacheRead } = opts
+  return JSON.stringify({
+    type: 'assistant',
+    uuid,
+    parentUuid: null,
+    sessionId,
+    timestamp: '2026-08-04T12:00:01.000Z',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'reply' }],
+      usage: {
+        input_tokens: input,
+        output_tokens: output,
+        cache_creation_input_tokens: cacheCreation,
+        cache_read_input_tokens: cacheRead,
+      },
+    },
+  })
+}
+
+/**
+ * The baseline fixture: 2 projects, one depth-1 session file each.
+ *
+ * proj-a/session-a.jsonl: 25 user records (1 human, 24 non-human) + 1
+ * assistant record (input 100, output 50, cacheCreation 10, cacheRead 500).
+ * proj-b/session-b.jsonl: 25 user records (1 human, 24 non-human) + 1
+ * assistant record (input 100, output 50, cacheCreation 10, cacheRead 500).
+ *
+ * Totals: depth1UserRecords = 50, human = 2 (rate 4%, inside [2%, 8%]).
+ * tokenSums: input 200, output 100, cacheCreation 20, cacheRead 1000.
+ * filesSeen = 2, projects = 2.
+ */
+function buildBaselineCorpus(root: string): void {
+  const sessionA = '00000000-0000-4000-8000-0000000000a0'
+  const sessionB = '00000000-0000-4000-8000-0000000000b0'
+
+  const linesA: string[] = []
+  const linesB: string[] = []
+  for (let i = 0; i < 25; i += 1) {
+    const isHuman = i === 0
+    linesA.push(
+      userRecord({
+        uuid: `00000000-0000-4000-8000-0000a000${i.toString().padStart(4, '0')}`,
+        sessionId: sessionA,
+        human: isHuman,
+      }),
+    )
+    linesB.push(
+      userRecord({
+        uuid: `00000000-0000-4000-8000-0000b000${i.toString().padStart(4, '0')}`,
+        sessionId: sessionB,
+        human: isHuman,
+      }),
+    )
+  }
+  linesA.push(
+    assistantRecord({
+      uuid: '00000000-0000-4000-8000-0000a00a000',
+      sessionId: sessionA,
+      input: 100,
+      output: 50,
+      cacheCreation: 10,
+      cacheRead: 500,
+    }),
+  )
+  linesB.push(
+    assistantRecord({
+      uuid: '00000000-0000-4000-8000-0000b00b000',
+      sessionId: sessionB,
+      input: 100,
+      output: 50,
+      cacheCreation: 10,
+      cacheRead: 500,
+    }),
+  )
+
+  writeTempFileIn(root, 'proj-a/session-a.jsonl', `${linesA.join('\n')}\n`)
+  writeTempFileIn(root, 'proj-b/session-b.jsonl', `${linesB.join('\n')}\n`)
+}
+
+/** `CorpusStats` matching `buildBaselineCorpus` exactly. */
+function baselineStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
+  return {
+    filesSeen: 2,
+    filesParsed: 2,
+    sessions: 2,
+    projects: 2,
+    totalUserRecords: 50,
+    humanPrompts: 2,
+    humanPromptRateDepth1: 0.04,
+    byModel: [
+      {
+        model: 'claude-opus-5',
+        turns: 2,
+        usage: { input: 200, output: 100, cacheCreation: 20, cacheRead: 1000 },
+        billableEquivalent: 1000,
+      },
+    ],
+    ratesVersion: RATES_VERSION,
+    unknownTypeCounts: {},
+    anomalyCounts: {
+      'corrupt-line': 0,
+      'unknown-record-type': 0,
+      'schema-mismatch': 0,
+      'missing-leaf': 0,
+      'orphan-record': 0,
+      cycle: 0,
+      'duplicate-uuid': 0,
+      'unexpected-depth': 0,
+      'multiple-session-ids': 0,
+    },
+    rejectionsByField: [],
+    branchStats: {
+      sessionsWithBranches: 1,
+      abandonedPrompts: 3,
+      finalPathPrompts: 47,
+    },
+    lastScanRunId: 10,
+    lastScanFinishedAt: '2026-08-04T12:00:00.000Z',
+    ...overrides,
+  }
+}
+
+/** Renders a `CorpusStats` through the REAL `renderStats`, as the CLI pipe would. */
+function statsJsonFor(stats: CorpusStats): string {
+  return renderStats(stats, 'json', { readerVersion: READER_VERSION })
+}
+
+/** Real `corpus/fs.ts`-backed `VerifyDeps`, matching what the CLI wires in production. */
+function realDeps(
+  root: string,
+  overrides: Partial<VerifyDeps> = {},
+  stats: CorpusStats = baselineStats(),
+): VerifyDeps {
+  return {
+    statsJson: statsJsonFor(stats),
+    statsJsonB: undefined,
+    root,
+    readerVersion: READER_VERSION,
+    ratesVersion: RATES_VERSION,
+    logger: silentLogger,
+    listDir,
+    statFile,
+    readFileBytes,
+    ...overrides,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sanity: the baseline fixture actually passes everything, non-degenerate
+// ---------------------------------------------------------------------------
+
+describe('runVerify: the baseline fixture passes all ten checks', () => {
+  it('reports no invalidity and every check as pass', () => {
+    const root = makeTempDir('verify-baseline')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+
+    expect(report.invalidity).toEqual([])
+
+    const ALL_IDS: readonly CheckId[] = [
+      'find-agreement-files',
+      'find-agreement-sessions',
+      'find-agreement-projects',
+      'human-rate-band',
+      'independent-filter',
+      'token-sums',
+      'branch-liveness',
+      'cache-read-ratio',
+      'schema-rejection-rate',
+      'double-scan-identity',
+    ]
+    // Absolute first: every id present.
+    for (const id of ALL_IDS) {
+      expect(report.checks[id]).toBeDefined()
+    }
+    // double-scan-identity is the one check the baseline (single snapshot)
+    // cannot pass — asserted separately below, excluded here.
+    for (const id of ALL_IDS.filter((i) => i !== 'double-scan-identity')) {
+      expect(report.checks[id].status).toBe('pass')
+    }
+    expect(report.checks['double-scan-identity'].status).toBe('indeterminate')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The ten checks: pass on baseline, fail on a specifically-broken input
+// ---------------------------------------------------------------------------
+
+describe('check 1a: find-agreement-files (independent, ±1% race tolerance)', () => {
+  it('passes when stats.filesSeen matches the independent walk', () => {
+    const root = makeTempDir('verify-c1a-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['find-agreement-files'].status).toBe('pass')
+  })
+
+  it('fails when stats.filesSeen disagrees by more than 1%', () => {
+    const root = makeTempDir('verify-c1a-fail')
+    buildBaselineCorpus(root)
+    // Independent walk sees 2 files; stats claims 10 — an 8-file gap, far
+    // outside ±1% of either side.
+    const report = runVerify(realDeps(root, {}, baselineStats({ filesSeen: 10 })))
+    const outcome = report.checks['find-agreement-files']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.measurement).toEqual({
+      kind: 'relative',
+      observed: 2,
+      reference: 10,
+      toleranceFraction: 0.01,
+    })
+  })
+})
+
+describe('check 1b: find-agreement-sessions (self-assert, EXACT)', () => {
+  it('passes when sessions === filesParsed', () => {
+    const root = makeTempDir('verify-c1b-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['find-agreement-sessions'].status).toBe('pass')
+  })
+
+  it('fails when sessions !== filesParsed, even by exactly one', () => {
+    const root = makeTempDir('verify-c1b-fail')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, {}, baselineStats({ sessions: 3 })))
+    const outcome = report.checks['find-agreement-sessions']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.measurement).toEqual({ kind: 'exact', observed: 3, reference: 2 })
+  })
+})
+
+describe('check 1c: find-agreement-projects (independent, EXACT)', () => {
+  it('passes when projects match exactly', () => {
+    const root = makeTempDir('verify-c1c-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['find-agreement-projects'].status).toBe('pass')
+  })
+
+  it('fails on a one-project disagreement — no tolerance, unlike check 1a', () => {
+    const root = makeTempDir('verify-c1c-fail')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, {}, baselineStats({ projects: 3 })))
+    const outcome = report.checks['find-agreement-projects']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.measurement).toEqual({ kind: 'exact', observed: 2, reference: 3 })
+  })
+})
+
+describe('check 2: human-rate-band (independent, [2%, 8%])', () => {
+  it('passes at the baseline 4% rate, computed from independent numbers only', () => {
+    const root = makeTempDir('verify-c2-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    const outcome = report.checks['human-rate-band']
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    expect(outcome.measurement).toEqual({ kind: 'band', value: 2 / 50, lo: 0.02, hi: 0.08 })
+  })
+
+  it('fails when the independently-computed rate is above 8% (a stats.humanPromptRateDepth1 lie would not be caught by this — the point is that this check ignores it)', () => {
+    // A corpus where 6 of 50 records are human (12%), well above the band.
+    const root = makeTempDir('verify-c2-fail')
+    const sessionId = '00000000-0000-4000-8000-0000000000c0'
+    const lines: string[] = []
+    for (let i = 0; i < 50; i += 1) {
+      lines.push(
+        userRecord({
+          uuid: `00000000-0000-4000-8000-0000c000${i.toString().padStart(4, '0')}`,
+          sessionId,
+          human: i < 6,
+        }),
+      )
+    }
+    writeTempFileIn(root, 'proj-a/session-a.jsonl', `${lines.join('\n')}\n`)
+    // Stats claims a passing rate (0.04) to prove the check does NOT read it.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          filesSeen: 1,
+          filesParsed: 1,
+          sessions: 1,
+          projects: 1,
+          totalUserRecords: 50,
+          humanPrompts: 6,
+          humanPromptRateDepth1: 0.04,
+        }),
+      ),
+    )
+    const outcome = report.checks['human-rate-band']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.measurement).toEqual({ kind: 'band', value: 6 / 50, lo: 0.02, hi: 0.08 })
+  })
+})
+
+describe('check 2: human-rate-band, the zero-denominator inhabitant', () => {
+  it('returns indeterminate, never a divide-by-zero or a misleading 0%, when depth1UserRecords is 0', () => {
+    const root = makeTempDir('verify-c2-zero')
+    // No .jsonl files at all: depth1UserRecords is genuinely 0.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          filesSeen: 0,
+          filesParsed: 0,
+          sessions: 0,
+          projects: 0,
+          totalUserRecords: 0,
+          humanPrompts: 0,
+          humanPromptRateDepth1: 0,
+          branchStats: { sessionsWithBranches: 0, abandonedPrompts: 0, finalPathPrompts: 0 },
+        }),
+      ),
+    )
+    const outcome = report.checks['human-rate-band']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate')
+      throw new Error('unreachable: asserted indeterminate above')
+    expect(outcome.missing).toBe('depth1UserRecords')
+    expect(Number.isNaN(outcome.reason.length)).toBe(false) // reason is a real string, not undefined
+  })
+})
+
+describe('check 3: independent-filter (independent, the partition)', () => {
+  it('passes when the independent human-prompt count matches stats.humanPrompts exactly', () => {
+    const root = makeTempDir('verify-c3-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    const outcome = report.checks['independent-filter']
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    expect(outcome.measurement).toEqual({ kind: 'exact', observed: 2, reference: 2 })
+  })
+
+  it('fails with an EXACT count measurement, never a fabricated setDifference', () => {
+    const root = makeTempDir('verify-c3-fail')
+    buildBaselineCorpus(root)
+    // Independent finds 2; stats claims 5.
+    const report = runVerify(realDeps(root, {}, baselineStats({ humanPrompts: 5 })))
+    const outcome = report.checks['independent-filter']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+
+    // This assertion replaces one that required `setDifference`, and the
+    // swap is the fix for a real defect rather than a preference.
+    //
+    // Verify has no per-uuid list from production — only the aggregate
+    // `humanPrompts` — so there is nothing to put in `missingFromA` /
+    // `missingFromB`. The previous implementation filled `missingFromB` with
+    // verify's ENTIRE uuid set while computing `missingFromBCount` from
+    // `countA - countB`, two unrelated quantities, and the renderer printed
+    // the result verbatim: "missingFromB 0" above a list of two uuids,
+    // "missingFromA 3: [(none)]", and "(+3 more, elided)" when nothing was
+    // elided.
+    //
+    // The old test could not catch that. It asserted `missingFromA` is empty
+    // — the side that happened to be correct — and never looked at
+    // `missingFromB`, which carried the lie. The test's own comment called
+    // that "the honesty requirement". A test asserting less than its name
+    // implies, with its blind spot exactly the shape of the bug.
+    expect(outcome.measurement.kind).toBe('exact')
+    if (outcome.measurement.kind !== 'exact') {
+      throw new Error('unreachable: asserted exact above')
+    }
+    expect(outcome.measurement.observed).toBe(2)
+    expect(outcome.measurement.reference).toBe(5)
+
+    // The limitation must be stated in the diagnosis, since the measurement
+    // shape no longer hints at it: a count comparison cannot attribute a
+    // disagreement to records, and offsetting errors cancel.
+    expect(outcome.diagnosis).toMatch(/COUNT comparison, not a set difference/)
+    expect(outcome.diagnosis).toMatch(/offsetting/)
+  })
+
+  it('renders the check-3 failure without contradicting itself', () => {
+    // The defect above was invisible to every check-level test because the
+    // VERDICT was right and only the EXPLANATION was gibberish. Nothing
+    // asserted on the rendered text, which is the artifact a human actually
+    // reads to decide whether M0 closes. This test closes that gap: it runs
+    // the real renderer over the real failure and pins the output.
+    const root = makeTempDir('verify-c3-render')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, {}, baselineStats({ humanPrompts: 5 })))
+    const text = renderVerify(report, 'text')
+
+    // Non-degenerate first: the failure is actually in the rendered output.
+    expect(text).toContain('FAIL')
+    expect(text).toContain('observed 2 vs reference 5')
+
+    // No elision note when nothing was elided, and no set-difference framing
+    // for a comparison that is not one. Both phrases appeared in the old
+    // output describing quantities that did not exist.
+    expect(text).not.toContain('elided')
+    expect(text).not.toContain('missingFrom')
+  })
+})
+
+describe('check 4: token-sums (independent, integer-exact, per-field)', () => {
+  it('passes when all four fields agree', () => {
+    const root = makeTempDir('verify-c4-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['token-sums'].status).toBe('pass')
+  })
+
+  it('fails and names the specific field(s) that disagreed', () => {
+    const root = makeTempDir('verify-c4-fail')
+    buildBaselineCorpus(root)
+    // Independent cacheRead sum is 1000; understate stats to 999 (missing 1
+    // token) — the smallest possible disagreement, on cacheRead alone.
+    const stats = baselineStats({
+      byModel: [
+        {
+          model: 'claude-opus-5',
+          turns: 2,
+          usage: { input: 200, output: 100, cacheCreation: 20, cacheRead: 999 },
+          billableEquivalent: 999,
+        },
+      ],
+    })
+    const report = runVerify(realDeps(root, {}, stats))
+    const outcome = report.checks['token-sums']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/cacheRead: independent=1000, stats=999/)
+    // The other three fields agreed — the diagnosis must not implicate them.
+    expect(outcome.diagnosis).not.toMatch(/input: independent/)
+  })
+})
+
+describe('check 5: branch-liveness (self-assert, three conjuncts)', () => {
+  it('passes when abandonedPrompts > 0, sessionsWithBranches > 0, and the partition holds', () => {
+    const root = makeTempDir('verify-c5-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['branch-liveness'].status).toBe('pass')
+  })
+
+  it('fails when abandonedPrompts is exactly 0 — the degenerate-walk tripwire', () => {
+    const root = makeTempDir('verify-c5-fail-zero')
+    buildBaselineCorpus(root)
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          branchStats: { sessionsWithBranches: 1, abandonedPrompts: 0, finalPathPrompts: 50 },
+        }),
+      ),
+    )
+    const outcome = report.checks['branch-liveness']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/abandonedPrompts \(0\) is not > 0/)
+  })
+
+  it('fails when the partition identity is broken even though both counts are positive', () => {
+    const root = makeTempDir('verify-c5-fail-partition')
+    buildBaselineCorpus(root)
+    // finalPath + abandoned = 47 + 3 = 50, but totalUserRecords says 51.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          totalUserRecords: 51,
+          branchStats: { sessionsWithBranches: 1, abandonedPrompts: 3, finalPathPrompts: 47 },
+        }),
+      ),
+    )
+    const outcome = report.checks['branch-liveness']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/!== totalUserRecords \(51\)/)
+  })
+})
+
+describe('check 6: cache-read-ratio (reported, never gated)', () => {
+  it('always passes, carrying the computed ratio as its measurement', () => {
+    const root = makeTempDir('verify-c6-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    const outcome = report.checks['cache-read-ratio']
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    expect(outcome.measurement).toEqual({
+      kind: 'threshold',
+      value: 1000,
+      bound: 200,
+      comparator: '>',
+    })
+  })
+
+  it('still passes even when cacheRead < input — "reported", not "gated", is the whole point', () => {
+    const root = makeTempDir('verify-c6-inverted')
+    buildBaselineCorpus(root)
+    const stats = baselineStats({
+      byModel: [
+        {
+          model: 'claude-opus-5',
+          turns: 2,
+          usage: { input: 5000, output: 100, cacheCreation: 20, cacheRead: 1 },
+          billableEquivalent: 5000,
+        },
+      ],
+    })
+    const report = runVerify(realDeps(root, {}, stats))
+    const outcome = report.checks['cache-read-ratio']
+    // MUTATION-TESTED CLAIM: if `checkCacheReadRatio` were changed to gate on
+    // `cacheRead > input` (returning `fail` here), this assertion goes red.
+    // Confirmed by temporarily adding that gate, seeing this test fail, and
+    // reverting.
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    expect(outcome.measurement).toEqual({
+      kind: 'threshold',
+      value: 1,
+      bound: 5000,
+      comparator: '>',
+    })
+  })
+})
+
+describe('check 7: schema-rejection-rate (mixed, independent denominator)', () => {
+  it('passes when the rejection rate is well under 0.1%', () => {
+    const root = makeTempDir('verify-c7-pass')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.checks['schema-rejection-rate'].status).toBe('pass')
+  })
+
+  it('fails when schema-mismatch count divided by independent jsonParsedLines exceeds 0.1%', () => {
+    const root = makeTempDir('verify-c7-fail')
+    buildBaselineCorpus(root)
+    // Independent jsonParsedLines is 52 (2 * (25 user + 1 assistant)). A
+    // schema-mismatch count of 5 gives a rate of ~9.6%, far over the bound.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          anomalyCounts: {
+            'corrupt-line': 0,
+            'unknown-record-type': 0,
+            'schema-mismatch': 5,
+            'missing-leaf': 0,
+            'orphan-record': 0,
+            cycle: 0,
+            'duplicate-uuid': 0,
+            'unexpected-depth': 0,
+            'multiple-session-ids': 0,
+          },
+        }),
+      ),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/5\/52/)
+  })
+})
+
+describe('check 7: schema-rejection-rate, the --full inhabitant', () => {
+  it('returns indeterminate, never a number, against a --full-loaded store', () => {
+    const root = makeTempDir('verify-c7-full')
+    buildBaselineCorpus(root)
+    // The independent depth-1 file count is 2 (proj-a, proj-b each have one
+    // depth-1 file). filesParsed=5 is only possible if depths beyond 1 were
+    // also parsed, i.e. --full — the signal this check watches for.
+    const report = runVerify(realDeps(root, {}, baselineStats({ filesParsed: 5 })))
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate') {
+      throw new Error(
+        'unreachable: asserted indeterminate above — a --full store must never yield a number',
+      )
+    }
+    expect(outcome.reason).toMatch(/--full/)
+  })
+})
+
+describe('check 8: double-scan-identity (self-assert, requires two snapshots)', () => {
+  it('returns indeterminate when only one snapshot is supplied', () => {
+    const root = makeTempDir('verify-c8-absent')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    const outcome = report.checks['double-scan-identity']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate')
+      throw new Error('unreachable: asserted indeterminate above')
+    expect(outcome.missing).toMatch(/second corpus stats/)
+  })
+
+  it('passes when a second, later, matching snapshot is supplied', () => {
+    const root = makeTempDir('verify-c8-pass')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10 })
+    const statsB = baselineStats({ lastScanRunId: 11 })
+    const report = runVerify(realDeps(root, { statsJsonB: statsJsonFor(statsB) }, statsA))
+    const outcome = report.checks['double-scan-identity']
+    expect(outcome.status).toBe('pass')
+  })
+
+  it('the run is INVALID (not merely a failing check) when both snapshots share a lastScanRunId', () => {
+    const root = makeTempDir('verify-c8-same-run')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10 })
+    const statsB = baselineStats({ lastScanRunId: 10 })
+    const report = runVerify(realDeps(root, { statsJsonB: statsJsonFor(statsB) }, statsA))
+
+    // Absolute first: invalidity is non-empty and names the right reason.
+    expect(report.invalidity).toHaveLength(1)
+    expect(report.invalidity[0]?.reason).toBe('snapshots-not-distinct-runs')
+
+    // AND the per-check table still reports check 8 as failing — invalidity
+    // does not silently swallow the per-check verdict.
+    const outcome = report.checks['double-scan-identity']
+    expect(outcome.status).toBe('fail')
+  })
+
+  it('fails on a row-count disagreement between two genuinely distinct runs', () => {
+    const root = makeTempDir('verify-c8-disagree')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10, sessions: 2 })
+    const statsB = baselineStats({ lastScanRunId: 11, sessions: 3 })
+    const report = runVerify(realDeps(root, { statsJsonB: statsJsonFor(statsB) }, statsA))
+
+    expect(report.invalidity).toEqual([])
+    const outcome = report.checks['double-scan-identity']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/sessions: A=2, B=3/)
+  })
+})
+
+describe('check 8: double-scan-identity, the second-snapshot-failed-admission inhabitant', () => {
+  it('reports indeterminate distinctly when a second snapshot was supplied but failed admission', () => {
+    const root = makeTempDir('verify-c8-second-unparseable')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, { statsJsonB: '{not json' }))
+
+    const outcome = report.checks['double-scan-identity']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate')
+      throw new Error('unreachable: asserted indeterminate above')
+    // Distinct wording from "no second snapshot was supplied at all" — proves
+    // the two absent-vs-failed cases are not collapsed into one message.
+    expect(outcome.reason).toMatch(/failed admission/)
+    expect(outcome.reason).toMatch(/unparseable/)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Run-invalidity: stats-from-scan-trailing-render
+// ---------------------------------------------------------------------------
+
+describe('runVerify: stats-from-scan-trailing-render invalidity', () => {
+  it('is populated when anomalyMeasured[unexpected-depth] is true', () => {
+    const root = makeTempDir('verify-trailing-render')
+    buildBaselineCorpus(root)
+    // renderStats sets anomalyMeasured['unexpected-depth'] to true only when
+    // meta.walkAnomalyCounts is supplied — the scan's own trailing summary,
+    // never a standalone `corpus stats` invocation.
+    const json = renderStats(baselineStats(), 'json', {
+      readerVersion: READER_VERSION,
+      walkAnomalyCounts: { 'unexpected-depth': 0 },
+    })
+    const deps = realDeps(root)
+    const report = runVerify({ ...deps, statsJson: json })
+
+    expect(report.invalidity).toHaveLength(1)
+    expect(report.invalidity[0]?.reason).toBe('stats-from-scan-trailing-render')
+  })
+
+  it('is absent for a standalone corpus stats snapshot (no walkAnomalyCounts)', () => {
+    const root = makeTempDir('verify-standalone-stats')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.invalidity.filter((i) => i.reason === 'stats-from-scan-trailing-render')).toEqual(
+      [],
+    )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Run-invalidity: mutatedFiles -> corpus-mutated-during-run
+// ---------------------------------------------------------------------------
+
+describe('runVerify: corpus-mutated-during-run invalidity', () => {
+  it('is populated when the independent pass detects a mutated file', () => {
+    const root = makeTempDir('verify-mutation')
+    buildBaselineCorpus(root)
+    const targetPath = `${root}/proj-a/session-a.jsonl`
+
+    let statCallCount = 0
+    const fakeStatFile: VerifyDeps['statFile'] = (p) => {
+      statCallCount += 1
+      const real = statFile(p)
+      if (p === targetPath && statCallCount === 2) {
+        return { sizeBytes: real.sizeBytes - 1, mtimeMs: real.mtimeMs }
+      }
+      return real
+    }
+
+    const report = runVerify(realDeps(root, { statFile: fakeStatFile }))
+
+    expect(report.invalidity).toHaveLength(1)
+    expect(report.invalidity[0]?.reason).toBe('corpus-mutated-during-run')
+    expect(report.invalidity[0]?.detail).toMatch(new RegExp(targetPath.replace(/[/]/g, '\\/')))
+  })
+
+  it('is absent when no file mutates', () => {
+    const root = makeTempDir('verify-no-mutation')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.invalidity.filter((i) => i.reason === 'corpus-mutated-during-run')).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Admission failure: unparseable/invalid-body/version-mismatch
+// ---------------------------------------------------------------------------
+
+describe('runVerify: admission failure', () => {
+  it('a version mismatch populates invalidity and marks all ten checks indeterminate, without throwing', () => {
+    const root = makeTempDir('verify-version-mismatch')
+    buildBaselineCorpus(root)
+    const deps = realDeps(root, { readerVersion: READER_VERSION })
+    // The piped JSON claims a DIFFERENT reader version than this binary's own.
+    const staleJson = renderStats(baselineStats(), 'json', { readerVersion: '0.0.1-stale' })
+
+    expect(() => runVerify({ ...deps, statsJson: staleJson })).not.toThrow()
+
+    const report = runVerify({ ...deps, statsJson: staleJson })
+    expect(report.invalidity).toHaveLength(1)
+    expect(report.invalidity[0]?.reason).toBe('reader-version-mismatch')
+
+    const ALL_IDS: readonly CheckId[] = [
+      'find-agreement-files',
+      'find-agreement-sessions',
+      'find-agreement-projects',
+      'human-rate-band',
+      'independent-filter',
+      'token-sums',
+      'branch-liveness',
+      'cache-read-ratio',
+      'schema-rejection-rate',
+      'double-scan-identity',
+    ]
+    for (const id of ALL_IDS) {
+      expect(report.checks[id].status).toBe('indeterminate')
+    }
+  })
+
+  it('unparseable JSON also yields all-indeterminate checks, without throwing', () => {
+    const root = makeTempDir('verify-unparseable')
+    buildBaselineCorpus(root)
+    const deps = realDeps(root)
+
+    expect(() => runVerify({ ...deps, statsJson: '{not json' })).not.toThrow()
+
+    const report = runVerify({ ...deps, statsJson: '{not json' })
+    // No envelope could be read at all, so there is no readerVersion to
+    // compare — this is NOT a reader-version-mismatch invalidity.
+    expect(report.invalidity).toEqual([])
+    for (const outcome of Object.values(report.checks)) {
+      expect(outcome.status).toBe('indeterminate')
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Fail-complete, not fail-fast
+// ---------------------------------------------------------------------------
+
+describe('runVerify: fail-complete, not fail-fast', () => {
+  it('reports all ten checks even when several fail simultaneously', () => {
+    const root = makeTempDir('verify-fail-complete')
+    buildBaselineCorpus(root)
+    // Break three independent checks (1a via filesSeen, 1c via projects, 4
+    // via a token field) in one stats payload and confirm all three fail
+    // AND every other check still ran and reported a real verdict.
+    const stats = baselineStats({
+      filesSeen: 999,
+      projects: 999,
+      byModel: [
+        {
+          model: 'claude-opus-5',
+          turns: 2,
+          usage: { input: 1, output: 100, cacheCreation: 20, cacheRead: 1000 },
+          billableEquivalent: 1,
+        },
+      ],
+    })
+    const report = runVerify(realDeps(root, {}, stats))
+
+    expect(report.checks['find-agreement-files'].status).toBe('fail')
+    expect(report.checks['find-agreement-projects'].status).toBe('fail')
+    expect(report.checks['token-sums'].status).toBe('fail')
+
+    // The unrelated checks are unaffected — fail-complete means no check's
+    // result changes another's, so these still pass on the same fixture.
+    expect(report.checks['find-agreement-sessions'].status).toBe('pass')
+    expect(report.checks['branch-liveness'].status).toBe('pass')
+    expect(report.checks['human-rate-band'].status).toBe('pass')
+
+    // Every key present — none silently skipped because an earlier one failed.
+    expect(Object.keys(report.checks)).toHaveLength(10)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Compile-time proof: an eleventh CheckId with no CHECK_FNS entry is TS2741
+// ---------------------------------------------------------------------------
+
+/*
+ * Documentation, deliberately NOT wrapped in an `it.skip`.
+ *
+ * A skipped test with a name reads in CI output as a test case that exists,
+ * and its empty body asserts nothing — a test that can never fail, which is
+ * the exact shape this project has now caught six times (`bd memories
+ * test-blind-spot-pattern-seen-4x-in-phase`). A comment that holds a proof
+ * should be a comment.
+ *
+ * Nothing is lost by removing the wrapper, because the guarantee is not
+ * something a runtime test could hold in the first place: `CHECK_FNS`'s
+ * `satisfies Record<CheckId, CheckFn>` IS the assertion, `tsc` re-runs it on
+ * every typecheck, and `pnpm typecheck` is a pre-push hook and a CI step. A
+ * vitest case could only ever re-assert what had already compiled.
+ *
+ * The proof, run by hand:
+ *
+ *   1. Added `| 'eleventh-check-proof'` to `CheckId` in `verify-types.ts`,
+ *      leaving `CHECK_SPECS` untouched.
+ *   2. Ran `pnpm typecheck`.
+ *   3. Observed, VERBATIM:
+ *
+ *      src/app/verify-types.ts(230,12): error TS1360: Type 'boolean' does not
+ *      satisfy the expected type '{ readonly ADD_THE_MISSING_CHECK_TO_CHECK_SPECS: never; }'.
+ *
+ *      src/app/verify.ts(654,3): error TS2741: Property '"eleventh-check-proof"'
+ *      is missing in type '{ 'find-agreement-files': (ctx: CheckContext) =>
+ *      CheckOutcome; ... 6 more ...; 'double-scan-identity': (ctx: CheckContext)
+ *      => CheckOutcome; }' but required in type 'Record<CheckId, CheckFn>'.
+ *
+ *      A THIRD error also fired, in a file this task does not own —
+ *      tests/unit/app-verify-render.test.ts(16,7): the same TS2741 shape,
+ *      naming a hand-built `Record<CheckId, CheckOutcome>` fixture in the
+ *      concurrent W3b agent's test file. Left as-is (out of this task's
+ *      scope); noted here because it independently confirms the union is
+ *      genuinely load-bearing for more than one consumer.
+ *
+ *      Both errors this task owns are exactly the ones the task instructions
+ *      predict: `CHECK_SPECS`'s own witness (`verify-types.ts`, TS1360) fires
+ *      because `CHECK_SPECS` was deliberately left unmodified, AND
+ *      `CHECK_FNS`'s registry (`verify.ts`, TS2741) independently names the
+ *      missing id AT the object literal — "a missing member is TS2741 AT the
+ *      registry, naming the id".
+ *   4. Reverted the `CheckId` addition and re-ran `pnpm typecheck` clean
+ *      (confirmed zero errors outside `verify-render.ts`, the concurrent
+ *      agent's own in-progress, pre-existing type error, unrelated to this
+ *      mutation).
+ */

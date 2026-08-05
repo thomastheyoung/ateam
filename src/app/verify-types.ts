@@ -1,4 +1,5 @@
 import type { Logger } from '../domain/logging.ts'
+import type { DirEntry, FileStats } from '../corpus/fs.ts'
 
 /**
  * The type surface for `corpus verify`, the M0 reconciliation harness.
@@ -384,26 +385,61 @@ export type CheckOutcome =
  * `openStore` here" is one bad merge away from silently failing; a type that
  * cannot HOLD an `openStore` result is not.
  *
- * `statsJson: string`, not a parsed `CorpusStats` object, and not a callback
- * that fetches one. Correction 14 (spec:487) is specific about the shape:
- * "piping `corpus stats --json` into a separate process is the only shape
- * where 'shares no code' is literally true." Accepting the raw JSON string
- * here — produced by an actual `corpus stats --json` child process, piped in
- * by the CLI — keeps that boundary a process boundary, not merely a module
- * boundary a future refactor could quietly collapse by importing `renderStats`
- * or `computeCorpusStats` and skipping the pipe. Parsing `statsJson` into
- * whatever shape a check needs is this module's or W3a's job; this interface
- * only guarantees the CLI handed over untyped text, not a live store handle.
+ * `statsJson` / `statsJsonB: string`, not a parsed `CorpusStats` object, and
+ * not a callback that fetches one. Correction 14 (spec:487) is specific about
+ * the shape: "piping `corpus stats --json` into a separate process is the
+ * only shape where 'shares no code' is literally true." Accepting the raw
+ * JSON string here — produced by an actual `corpus stats --json` child
+ * process, piped in by the CLI — keeps that boundary a process boundary, not
+ * merely a module boundary a future refactor could quietly collapse by
+ * importing `renderStats` or `computeCorpusStats` and skipping the pipe.
+ * Parsing `statsJson` into whatever shape a check needs is this module's or
+ * W3a's job; this interface only guarantees the CLI handed over untyped text,
+ * not a live store handle.
  *
- * `readFile` returns `string`, not `Buffer`. A `Buffer` return type invites a
- * check implementation to reach for `src/corpus/lines.ts` to split it into
- * records — the production line splitter — which would re-share exactly the
- * code spec:337 requires this harness NOT to share. Independent checks
- * (`independent-filter`, `token-sums`) are specced as "~10-line
- * reimplementation, raw `JSON.parse`, no Zod" (spec:343) — a plain string a
- * check can `.split('\n')` itself keeps that reimplementation honest, rather
- * than quietly borrowing the one piece of parsing logic that most needs a
- * second, independent pair of eyes.
+ * RECONCILIATION NOTE (W3a, ateam-cim.20): this interface originally declared
+ * `listDir(path): readonly string[]` and `readFile(path): string` — a shape
+ * this file's own author chose to keep `runVerifyIndependent`'s production
+ * line-splitter reasoning (below) in mind, but which turned out not to be
+ * enough to actually DRIVE `runVerifyIndependent` (`verify-independent.ts`),
+ * built concurrently against `VerifyIndependentDeps`: `listDir` returning
+ * `readonly DirEntry[]` (directory/file kind, not just names — the walk needs
+ * to know which children to recurse into), `statFile` (mutation detection —
+ * see below), and `readFileBytes` returning `Buffer` (whole-file reads, split
+ * by verify's own `splitIntoLines`, not `String.prototype.split`, which
+ * mis-handles embedded `\r` differently — see that module's CRLF test). Three
+ * fields were missing or mistyped for the one caller this interface exists to
+ * serve. Reconciled by adopting `VerifyIndependentDeps`'s three operations
+ * verbatim, matching `src/corpus/fs.ts`'s real exports structurally, and
+ * deleting the string-returning `listDir`/`readFile` pair entirely rather
+ * than carrying both shapes side by side — two ways to read the same
+ * filesystem is a seam a future edit can silently pick the wrong one from.
+ *
+ * `statFile` in particular is not optional polish. `runVerifyIndependent`
+ * re-stats every file after reading it specifically to catch a corpus that
+ * mutated mid-read — `fs.ts`'s `readFileBytes` silently truncates on a
+ * concurrent shrink, so a mutation that survives undetected can make BOTH
+ * production and verify read the same truncated bytes and agree on a wrong
+ * answer (`verify-independent.ts`'s own doc comment on `MutatedFile`). A
+ * `VerifyDeps` with no `statFile` cannot wire that detection at all — the
+ * check would have compiled, wired incorrectly, and silently produced a
+ * `VerifyIndependentResult.mutatedFiles` that is permanently empty, with
+ * nothing in the type system to notice. `RunInvalidityReason` below gains
+ * `corpus-mutated-during-run` for exactly this signal, and it only has
+ * something to feed it because `statFile` is here.
+ *
+ * `readFileBytes` returns `Buffer`, not `string`. The ORIGINAL shape's
+ * argument — a `Buffer` return type "invites a check implementation to reach
+ * for `src/corpus/lines.ts`" — does not actually hold: `verify-independent.ts`
+ * already takes a whole-file `Buffer` and splits it with its OWN
+ * `splitIntoLines`, never importing `corpus/lines.ts`'s streaming
+ * `LineSplitter`. Independent checks (`independent-filter`, `token-sums`) are
+ * specced as "~10-line reimplementation, raw `JSON.parse`, no Zod" (spec:343)
+ * — that reimplementation is `splitIntoLines` plus `JSON.parse`, and it is
+ * honest with a `Buffer` input precisely because it does not reuse the
+ * production splitter regardless of which primitive type it starts from. What
+ * a `string`-returning `readFile` actually cost was CRLF fidelity and the
+ * mutation re-stat, not import discipline.
  *
  * No clock, no `now()`, anywhere on this interface or in any check's output.
  * A timestamp embedded in the verify report would break byte-comparability
@@ -418,16 +454,34 @@ export type CheckOutcome =
 export interface VerifyDeps {
   /** The piped `corpus stats --json` output. See the interface doc comment for why this is a raw string. */
   readonly statsJson: string
+  /**
+   * A SECOND `corpus stats --json` snapshot, for check 8
+   * (`double-scan-identity`), which needs two independently-piped dumps to
+   * compare — one `statsJson` field cannot hold both. `readonly statsJsonB:
+   * string | undefined` rather than `statsJsonB?:` — required-but-possibly-
+   * undefined, not optional — so that under `exactOptionalPropertyTypes` a
+   * `VerifyDeps` literal MUST decide what to put here rather than being able
+   * to omit the key silently. When `undefined` (the CLI was not given a
+   * second snapshot), check 8 must return `indeterminate` with `reason` and
+   * `missing` populated — never `pass`, because a check that "passed" without
+   * ever comparing two runs would be exactly the vacuous-pass shape
+   * `CorpusStats.lastScanRunId`'s own doc comment (`store/types.ts`) exists to
+   * prevent, one level up: not two dumps of one state, but a check that never
+   * received a second dump at all.
+   */
+  readonly statsJsonB: string | undefined
   /** Filesystem root the independent checks re-derive counts from — `~/.claude/projects/` in production. */
   readonly root: string
   /** The corpus reader's version stamp, carried alongside results the same way `stats.ts`'s `StatsMeta` carries it. */
   readonly readerVersion: string
   readonly ratesVersion: string
   readonly logger: Logger
-  /** Independent directory listing — never `Store`-backed. Returns entry names, not full paths. */
-  listDir(path: string): readonly string[]
-  /** Reads a file's full contents as text. Returns `string`, not `Buffer` — see the interface doc comment. */
-  readFile(path: string): string
+  /** Independent directory listing — never `Store`-backed. Matches `corpus/fs.ts`'s `listDir` structurally. */
+  listDir(path: string): readonly DirEntry[]
+  /** Re-stats a file — the mutation-detection re-stat `runVerifyIndependent` needs. See the interface doc comment. */
+  statFile(path: string): FileStats
+  /** Reads a file's full contents as bytes. Returns `Buffer`, not `string` — see the interface doc comment. */
+  readFileBytes(path: string): Buffer
 }
 
 // ---------------------------------------------------------------------------
@@ -458,9 +512,24 @@ export interface VerifyDeps {
  *   `corpus stats` does not — so accepting the wrong one silently changes
  *   which anomaly counts are "confirmed zero" vs "unmeasured"
  *   (`stats.ts:152-160`'s cim.10 honesty signal) without any check noticing.
+ * - `'corpus-mutated-during-run'` — `runVerifyIndependent`'s re-stat detected
+ *   at least one file whose size or mtime changed between the read and the
+ *   re-stat that followed it (`VerifyIndependentResult.mutatedFiles`,
+ *   non-empty). This invalidates the RUN, not any one check: `fs.ts`'s
+ *   `readFileBytes` silently truncates on a concurrent shrink, so a file that
+ *   moved mid-read may have handed verify's independent pass bytes that
+ *   differ from whatever production read when the corpus was scanned — every
+ *   check that touched that file's numbers is now comparing against an
+ *   unknown quantity, not a wrong one. Distinct from `fail`: a `fail` means
+ *   "I compared two things and they disagree," and there is nothing to
+ *   compare here — the corpus itself would not hold still long enough to be
+ *   measured once.
  */
 export type RunInvalidityReason =
-  'reader-version-mismatch' | 'snapshots-not-distinct-runs' | 'stats-from-scan-trailing-render'
+  | 'reader-version-mismatch'
+  | 'snapshots-not-distinct-runs'
+  | 'stats-from-scan-trailing-render'
+  | 'corpus-mutated-during-run'
 
 /**
  * A run-invalidity finding: which precondition failed, and a human-readable

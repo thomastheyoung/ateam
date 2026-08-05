@@ -163,7 +163,28 @@ export interface QueryApi {
    * guarantee that no test on this method would notice.
    */
   prompts(filter: PromptFilter): readonly Prompt[]
-  /** Depth-1 rows in `prompts`, the denominator of the verify harness's band. */
+  /**
+   * Depth-1 rows in `prompts`.
+   *
+   * This was added as "the denominator of the verify harness's band", and
+   * that description is now wrong in a way worth correcting rather than
+   * deleting: `corpus verify` CANNOT call this. Spec correction 14 (:487)
+   * requires verify's second computation to share no code with the path it
+   * checks, and reaching this method means importing `openStore` and the
+   * whole query layer — precisely what that correction forbids. Verify
+   * counts its own depth-1 denominator instead (`app/verify-independent.ts`),
+   * which is the point: a denominator computed by the code under test cannot
+   * falsify that code.
+   *
+   * The number itself still reaches verify — as `humanPromptRateDepth1` on
+   * `CorpusStats`, computed from the same `is_depth1` predicate inline — so
+   * nothing is missing from the pipe. What is orphaned is this ENTRY POINT,
+   * which has no production caller today. Kept because it is the honest way
+   * for an in-process consumer (a future `label sample` stratifier, say) to
+   * ask the question without duplicating the predicate, and because deleting
+   * it would push the next such caller into writing SQL outside `src/store/`,
+   * against this file's own top-of-module rule.
+   */
   depth1UserRecordCount(): number
   /** Removes store rows for files no longer on disk, so `find` agreement holds. */
   pruneMissingFiles(presentPaths: ReadonlySet<string>): number

@@ -7,6 +7,7 @@ import {
   type VerifyDeps,
 } from '../../src/app/verify-types.ts'
 import { silentLogger } from '../../src/domain/logging.ts'
+import type { DirEntry, FileStats } from '../../src/corpus/fs.ts'
 
 /**
  * `verify-types.ts` is a types module — most of its guarantees are
@@ -180,14 +181,23 @@ describe('VerifyDeps: the store seam is structurally unrepresentable', () => {
   // A plain object satisfying every VerifyDeps field, built without any
   // store-like handle. If this does not compile, the seam itself is broken —
   // this is the baseline the store-shaped tests below are contrasted against.
+  //
+  // RECONCILED (ateam-cim.20, W3a): `listDir`/`readFile` (string-returning)
+  // replaced with `listDir`/`statFile`/`readFileBytes`, matching
+  // `VerifyIndependentDeps` (`verify-independent.ts`) and `corpus/fs.ts`'s
+  // real exports structurally — see `VerifyDeps`'s doc comment for why the
+  // original shape could not actually drive `runVerifyIndependent`. A second,
+  // OPTIONAL `statsJsonB` was added for check 8's two-snapshot comparison.
   const validDeps: VerifyDeps = {
     statsJson: '{}',
+    statsJsonB: undefined,
     root: '/tmp/fixture-corpus',
     readerVersion: '0.0.0-test',
     ratesVersion: '0.0.0-test',
     logger: silentLogger,
-    listDir: () => [],
-    readFile: () => '',
+    listDir: (): readonly DirEntry[] => [],
+    statFile: (): FileStats => ({ sizeBytes: 0, mtimeMs: 0 }),
+    readFileBytes: (): Buffer => Buffer.alloc(0),
   }
 
   it('a plain object with only the specified fields satisfies VerifyDeps', () => {
@@ -223,8 +233,26 @@ describe('VerifyDeps: the store seam is structurally unrepresentable', () => {
     expect(asDeps.root).toBe('/tmp/fixture-corpus')
   })
 
-  it('readFile is typed to return string, never Buffer', () => {
-    const returned: string = validDeps.readFile('/tmp/fixture-corpus/x.jsonl')
-    expect(typeof returned).toBe('string')
+  it('readFileBytes is typed to return Buffer, never string', () => {
+    const returned: Buffer = validDeps.readFileBytes('/tmp/fixture-corpus/x.jsonl')
+    expect(Buffer.isBuffer(returned)).toBe(true)
+  })
+
+  it('statFile is present and typed to return FileStats — the mutation-detection re-stat', () => {
+    // This is the reconciliation's load-bearing addition: the original
+    // VerifyDeps had no statFile at all, which would have made
+    // runVerifyIndependent's corpus-mutation detection silently unwireable.
+    const stats: FileStats = validDeps.statFile('/tmp/fixture-corpus/x.jsonl')
+    expect(stats).toEqual({ sizeBytes: 0, mtimeMs: 0 })
+  })
+
+  it('statsJsonB is required-but-possibly-undefined, not an omittable optional field', () => {
+    // exactOptionalPropertyTypes: `statsJsonB: string | undefined` forces a
+    // literal to supply the key (even as `undefined`) rather than letting it
+    // be silently absent the way `statsJsonB?:` would. Proven by construction
+    // above (validDeps supplies `statsJsonB: undefined` explicitly) and here
+    // by exercising the other inhabitant.
+    const withSecondSnapshot: VerifyDeps = { ...validDeps, statsJsonB: '{"second":true}' }
+    expect(withSecondSnapshot.statsJsonB).toBe('{"second":true}')
   })
 })
