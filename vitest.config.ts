@@ -106,6 +106,12 @@ export default defineConfig({
         // rather than a silent fall-through to the wrong classifier.
         'src/llm/cli-classifier.ts': { lines: 90, branches: 85, functions: 90 },
         'src/llm/runner.ts': { lines: 90, branches: 85, functions: 90 },
+        // `label machine-pass`'s use-case logic. This module computes a
+        // number — criterion 4's feedback-rate band — that gets COMMITTED TO
+        // GIT as an unrenegotiable pre-commitment (spec:441); the 70% floor
+        // is the wrong bar for code whose bug is a plausible wrong band, not
+        // a crash.
+        'src/app/machine-pass.ts': { lines: 90, branches: 85, functions: 90 },
         // The subprocess choke point is deliberately NOT armed above the 70%
         // floor, and the silence would otherwise read as an oversight. It sits
         // in the same position as `corpus/fs.ts`: a thin wrapper over a Node

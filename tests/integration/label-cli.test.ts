@@ -140,7 +140,17 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     const outPath = join(makeTempDir('label-cli-out'), 'sample.json')
     const stdout = captureStdout()
     try {
-      const code = runLabel(['sample', '--db', dbPath, '--n', '5', '--seed', '1', '--out', outPath])
+      const code = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '5',
+        '--seed',
+        '1',
+        '--out',
+        outPath,
+      ])
       expect(code).toBe(EXIT_OK)
       expect(stdout.text()).toMatch(/label set id \d+/)
       expect(stdout.text()).toContain(outPath)
@@ -158,7 +168,7 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     const outPath = join(makeTempDir('label-cli-out'), 'sample.json')
     const stdout = captureStdout()
     try {
-      const code = runLabel([
+      const code = await runLabel([
         'sample',
         '--db',
         dbPath,
@@ -184,8 +194,28 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     const outB = join(makeTempDir('label-cli-out'), 'b.json')
     const stdout = captureStdout()
     try {
-      const codeA = runLabel(['sample', '--db', dbPath, '--n', '4', '--seed', '99', '--out', outA])
-      const codeB = runLabel(['sample', '--db', dbPath, '--n', '4', '--seed', '99', '--out', outB])
+      const codeA = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '4',
+        '--seed',
+        '99',
+        '--out',
+        outA,
+      ])
+      const codeB = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '4',
+        '--seed',
+        '99',
+        '--out',
+        outB,
+      ])
       expect(codeA).toBe(EXIT_OK)
       expect(codeB).toBe(EXIT_OK)
 
@@ -218,7 +248,7 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     try {
       // n large enough to draw the whole small population, so absence here
       // is not a coincidence of a small n missing the one tripwire record.
-      const code = runLabel([
+      const code = await runLabel([
         'sample',
         '--db',
         dbPath,
@@ -280,12 +310,23 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
     const outDir = makeTempDir('label-cli-unwritable-out')
     const outPath = join(outDir, 'sample.json')
 
+    // `runLabel` is `async`, so a throw inside it — even one raised before its
+    // first `await`, as `writeArtifactFile`'s EACCES is here — never escapes
+    // synchronously to a caller; it settles the returned promise instead.
+    // `withUnreadableDir`'s `body` is synchronous (`() => void`), so the
+    // rejection is captured into `failure` HERE, inside `body`, while the
+    // directory is still unreadable, and asserted on OUTSIDE — after
+    // `withUnreadableDir`'s own `finally` has restored permissions. That
+    // ordering is safe because the rejection already happened synchronously
+    // (before `runLabel`'s first `await`) by the time `body` returns; nothing
+    // about awaiting it later depends on the directory still being locked
+    // down.
+    let failure: Promise<number> | undefined
     const ran = withUnreadableDir(outDir, () => {
-      expect(() =>
-        runLabel(['sample', '--db', dbPath, '--n', '5', '--seed', '1', '--out', outPath]),
-      ).toThrow()
+      failure = runLabel(['sample', '--db', dbPath, '--n', '5', '--seed', '1', '--out', outPath])
     })
     if (!ran) return // root user / permission-bit-ignoring filesystem — nothing to test.
+    await expect(failure).rejects.toThrow()
 
     // The throw happened INSIDE writeArtifactFile, before any persist() call
     // — confirmed here by checking the store recorded nothing. label set ids
@@ -304,32 +345,32 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
 })
 
 describe('label sample — usage errors exit before any store opens', () => {
-  it('an unknown label subcommand is EXIT_USAGE without calling openStore', () => {
+  it('an unknown label subcommand is EXIT_USAGE without calling openStore', async () => {
     const spy = vi.spyOn(dbModule, 'openStore')
     try {
-      expect(() => runLabel(['not-a-subcommand'])).toThrow()
+      await expect(runLabel(['not-a-subcommand'])).rejects.toThrow()
       expect(spy).not.toHaveBeenCalled()
     } finally {
       spy.mockRestore()
     }
   })
 
-  it('a missing --n is EXIT_USAGE without calling openStore', () => {
+  it('a missing --n is EXIT_USAGE without calling openStore', async () => {
     const spy = vi.spyOn(dbModule, 'openStore')
     try {
-      expect(() =>
+      await expect(
         runLabel(['sample', '--seed', '1', '--out', join(makeTempDir('label-cli-out'), 'x.json')]),
-      ).toThrow()
+      ).rejects.toThrow()
       expect(spy).not.toHaveBeenCalled()
     } finally {
       spy.mockRestore()
     }
   })
 
-  it('a non-integer --seed is EXIT_USAGE without calling openStore', () => {
+  it('a non-integer --seed is EXIT_USAGE without calling openStore', async () => {
     const spy = vi.spyOn(dbModule, 'openStore')
     try {
-      expect(() =>
+      await expect(
         runLabel([
           'sample',
           '--n',
@@ -339,7 +380,7 @@ describe('label sample — usage errors exit before any store opens', () => {
           '--out',
           join(makeTempDir('label-cli-out'), 'x.json'),
         ]),
-      ).toThrow()
+      ).rejects.toThrow()
       expect(spy).not.toHaveBeenCalled()
     } finally {
       spy.mockRestore()

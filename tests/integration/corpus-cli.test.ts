@@ -1650,7 +1650,7 @@ describe('corpus verify / label interplay: label sample under a --full corpus-CL
     const outPath = join(makeTempDir('cli-full-scan-label-out'), 'sample.json')
     const stdout = captureStreams()
     try {
-      const code = runLabel([
+      const code = await runLabel([
         'sample',
         '--db',
         dbPath,

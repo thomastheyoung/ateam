@@ -42,7 +42,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       return await runCorpus(rest)
     }
     if (command === 'label') {
-      return runLabel(rest)
+      return await runLabel(rest)
     }
     process.stderr.write(`ateam: '${command}' is not implemented yet\n`)
     return EXIT_FATAL
