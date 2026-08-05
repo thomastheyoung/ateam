@@ -38,6 +38,46 @@ export default defineConfig({
       // of lines and a fixture test says so. The 90% bar is reserved for the
       // layers where a bug is a plausible wrong answer instead of a failure.
       thresholds: {
+        // `corpus verify`'s four modules — same "bugs are silent" argument as
+        // the rest of this list: a wrong reconciliation check produces a
+        // plausible-looking PASS/FAIL, not a crash. Measured directly against
+        // this codebase (not guessed) before arming: verify.ts 99.25/90.78/
+        // 100/100, verify-stats-input.ts 100/90.00/100/100, verify-render.ts
+        // 90.16/86.00/95.23/90.9, verify-independent.ts 97.41/88.31/100/99
+        // (stmts/branch/func/lines). Lines and functions armed at 90, matching
+        // this table's convention.
+        //
+        // Branches armed at 85, not 90 — the one deliberate departure from the
+        // convention above. `verify-independent.ts` measured 88.31% and
+        // `verify-render.ts` measured 86.00%; both clear 85 today but neither
+        // clears 90. The gap in both files is DEFENSIVE code describing states
+        // `runVerify`'s own construction makes UNREACHABLE, not undertested
+        // real behavior: `CHECK_FNS` (verify.ts) is closed by `satisfies
+        // Record<CheckId, CheckFn>`, so a `CheckId` with no implementation is a
+        // `tsc` error at that object literal, never a runtime branch a test
+        // could exercise; `renderCheckBlock`'s `CHECK_SPECS.find(...) ===
+        // undefined` guard (verify-render.ts) exists only because
+        // `Array.prototype.find`'s return type cannot express what
+        // `AllChecksCovered`'s witness already proves. A threshold that forced
+        // 90% branch coverage here would force someone to write a test that
+        // cannot fail — construct a `CheckOutcome` for a check id that does
+        // not exist, or otherwise fight the type system to reach code the type
+        // system has already ruled out — which is the exact habit `bd
+        // memories`' "a green suite proves nothing about whether a test CAN
+        // fail" rule exists to stop. 85 is the honest floor: high enough to
+        // catch a real regression in either file's REACHABLE branches, low
+        // enough to not manufacture a test whose only job is padding a number.
+        'src/app/verify.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/app/verify-stats-input.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/app/verify-render.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/app/verify-independent.ts': { lines: 90, branches: 85, functions: 90 },
+        // Branches at 90 here, not 85: this module is six lines with no
+        // unreachable defensive code, so the exemption the four above earn
+        // does not apply. It holds the ENTIRE exit-code decision `corpus
+        // verify` exists to produce — a regression here turns a failing M0
+        // gate into a passing one with nothing else to notice — and it was
+        // covered only by the global 70% floor until this line.
+        'src/app/verify-exit.ts': { lines: 90, branches: 90, functions: 90 },
         'src/corpus/text.ts': { lines: 90, branches: 90, functions: 90 },
         'src/corpus/normalize.ts': { lines: 90, branches: 90, functions: 90 },
         // filter.ts was never created, and this entry is deliberately left

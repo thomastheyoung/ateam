@@ -70,3 +70,20 @@ export function invariant(condition: boolean, message: string): asserts conditio
 export const EXIT_OK = 0
 export const EXIT_FATAL = 1
 export const EXIT_USAGE = 2
+
+/**
+ * `corpus verify` found a real disagreement — a THIRD outcome, distinct from
+ * both codes above. `2` means "you invoked this wrongly" and `1` means "it
+ * ran and failed" (this file's own framing, immediately above); a failed
+ * verify check is neither. The harness ran to completion, every input was
+ * well-formed, and the corpus still disagrees with the code — that is the
+ * result `corpus verify` exists to detect (docs/protocols/report-scoring.md:66,
+ * "exits non-zero", not "exits 1"). Reusing `EXIT_FATAL` would make a genuine
+ * SQLite corruption indistinguishable, on exit code alone, from a
+ * human-prompt rate that measured 9% instead of the expected [2%, 8%] band —
+ * one is "something broke", the other is "the corpus disagrees", and a CI
+ * script branching on exit code needs to tell them apart. Reusing
+ * `EXIT_USAGE` is plainly wrong: nothing about a failed check is a malformed
+ * invocation.
+ */
+export const EXIT_CHECK_FAILED = 3

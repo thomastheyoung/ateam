@@ -25,6 +25,7 @@ export function usageText(): string {
     '',
     '  corpus scan [--source <path>] [--since <ISO date>] [--full]',
     '  corpus stats [--json]',
+    '  corpus verify [--stats-json <file>] [--snapshot-b <file>] [--source <path>] [--json]',
   ].join('\n')
 }
 
@@ -51,5 +52,26 @@ export function statsUsage(): string {
     'usage: ateam corpus stats [--json]',
     '',
     '  --json   Emit machine-readable JSON instead of a human-readable table.',
+  ].join('\n')
+}
+
+/**
+ * `corpus verify` usage. Doubles as the message printed on the TTY guard
+ * (`src/cli/corpus.ts`) when stdin is a terminal and no `--stats-json` was
+ * given — the documented shape is `ateam corpus stats --json | ateam corpus
+ * verify`, and a human who runs `corpus verify` bare with no pipe needs to see
+ * that shape immediately rather than watch the process hang on stdin.
+ */
+export function verifyUsage(): string {
+  return [
+    'usage: ateam corpus verify [--stats-json <file>] [--snapshot-b <file>] [--source <path>] [--json]',
+    '',
+    '  Reads snapshot A from stdin by default:',
+    '    ateam corpus stats --json | ateam corpus verify',
+    '',
+    '  --stats-json    Read snapshot A from this file instead of stdin.',
+    '  --snapshot-b    A second corpus stats --json snapshot, for the double-scan-identity check.',
+    '  --source        Corpus root for the independent pass. Defaults to ~/.claude/projects.',
+    '  --json          Emit machine-readable JSON instead of a human-readable report.',
   ].join('\n')
 }

@@ -66,6 +66,63 @@ export const STATS_FLAG_SCHEMA = {
 } as const
 
 /**
+ * `corpus verify`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment.
+ *
+ * `--stats-json <file>` and `--snapshot-b <file>` read a snapshot from a FILE
+ * instead of stdin — re-runnable evidence artifacts a human can save from one
+ * `corpus stats --json` invocation and hand to `corpus verify` again later,
+ * rather than having to keep the producing process alive on the other end of
+ * a pipe. Snapshot A still defaults to stdin (the documented `ateam corpus
+ * stats --json | ateam corpus verify` shape, spec:487) when `--stats-json` is
+ * omitted; `--snapshot-b` has no pipe equivalent at all, since a single stdin
+ * stream cannot carry two independent JSON documents.
+ */
+export const VERIFY_FLAG_SCHEMA = {
+  'stats-json': { type: 'string' },
+  'snapshot-b': { type: 'string' },
+  source: { type: 'string' },
+  json: { type: 'boolean' },
+} as const
+
+/**
+ * The effective, validated options `corpus verify` runs with — everything
+ * this module can determine from argv ALONE, before any I/O (reading stdin,
+ * reading `--stats-json`'s file, walking `--source`) has happened. `src/cli`
+ * owns turning `statsJsonFile`/`snapshotBFile` into actual bytes; this module
+ * only validates that the FLAGS are well-formed.
+ */
+export interface VerifyOptions {
+  readonly root: string
+  readonly json: boolean
+  readonly statsJsonFile: string | undefined
+  readonly snapshotBFile: string | undefined
+}
+
+/**
+ * Parses and validates `corpus verify` arguments.
+ *
+ * `--source` defaults exactly the way `parseScanArgs`'s does (same default,
+ * same "not checked for existence here" boundary — see that function's doc
+ * comment for why an unreadable root is `FatalError('io-failure')` at the
+ * point of use, not a `UsageError` here). `--stats-json`/`--snapshot-b` are
+ * validated only for FLAG well-formedness (a value was supplied); whether the
+ * named file exists or is readable is I/O, and I/O belongs to the CLI, not
+ * this pure argv parser.
+ */
+export function parseVerifyArgs(argv: readonly string[]): VerifyOptions {
+  const { values } = runParseArgs(argv, VERIFY_FLAG_SCHEMA)
+
+  const root = values.source ?? join(homedir(), '.claude', 'projects')
+
+  return {
+    root,
+    json: values.json ?? false,
+    statsJsonFile: values['stats-json'],
+    snapshotBFile: values['snapshot-b'],
+  }
+}
+
+/**
  * Parses and validates `corpus scan` arguments into effective `ScanOptions`.
  *
  * `--source` defaults to `~/.claude/projects` but is NOT checked for

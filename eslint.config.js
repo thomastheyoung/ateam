@@ -79,6 +79,55 @@ export default tseslint.config(
     rules: { 'no-restricted-imports': 'off' },
   },
 
+  // `corpus verify` must share no code with the path it checks.
+  //
+  // Spec correction 14 (docs/specs/m0-corpus-seed-fingerprint.md:487): reading
+  // the numbers through `openStore` "would share the entire query layer with
+  // the thing being checked", so the harness would be reconciling production's
+  // arithmetic against itself and calling the agreement evidence. Until now
+  // that rule was held by two things, and neither is sufficient alone:
+  // `VerifyDeps` makes no `Store` REPRESENTABLE (strong, but it constrains
+  // only what the CLI injects, not what a check module imports for itself),
+  // and an `openStore` spy in the CLI integration tests (which observes only
+  // calls routed through the `store/db.ts` binding — a module reaching for
+  // `better-sqlite3` directly is invisible to it).
+  //
+  // This closes the gap the same way the `node:fs` choke point above is
+  // closed: at build time, in the one place a future edit cannot argue with.
+  // `corpus/**` is restricted too, with `fs.ts` excepted — that module exports
+  // only OS facts (directory entries, stat, bytes) and carries no inference,
+  // while `walk.ts`, `schema.ts`, `text.ts`, and `tree.ts` are precisely the
+  // production logic checks 1, 2, 3 and 7 exist to falsify.
+  {
+    files: ['src/app/verify*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
+              message:
+                'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+            {
+              group: [
+                '**/store/**',
+                'better-sqlite3',
+                '**/corpus/**',
+                '!**/corpus/fs.ts',
+                '**/app/stats.ts',
+                '**/domain/tokens.ts',
+              ],
+              message:
+                'corpus verify must share no code with the production path it checks (spec correction 14). Only corpus/fs.ts (OS facts, zero inference) and domain/ types are permitted.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
   // Tests may assert on fixture data whose shape is known.
   //
   // Note that node:fs stays RESTRICTED in tests. Blanket-exempting them would

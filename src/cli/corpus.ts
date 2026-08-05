@@ -1,34 +1,64 @@
 /**
- * `corpus <scan|stats>` — routes to the two `corpus` subcommands and owns the
- * store's ENTIRE lifetime.
+ * `corpus <scan|stats|verify>` — routes to the three `corpus` subcommands.
  *
- * Order matters, enforced by this function's shape, not just documented: args
- * are parsed FIRST, with no store open, so a malformed flag throws
- * `UsageError` with nothing to close. Only once parsing succeeds does
- * `openStore` run, immediately wrapped in the `try/finally` below. Opening the
- * store before parsing (or inside the `try`) would let `finally`'s `close()`
- * mask a usage error that should never have touched a database file.
+ * `scan` and `stats` own the store's ENTIRE lifetime. Order matters there,
+ * enforced by this function's shape, not just documented: args are parsed
+ * FIRST, with no store open, so a malformed flag throws `UsageError` with
+ * nothing to close. Only once parsing succeeds does `openStore` run,
+ * immediately wrapped in a `try/finally`. Opening the store before parsing
+ * (or inside the `try`) would let `finally`'s `close()` mask a usage error
+ * that should never have touched a database file.
+ *
+ * `verify` is DIFFERENT, deliberately: it never opens a store at all. See its
+ * branch below for why, and do not "fix" that by adding one.
  */
-import { EXIT_OK } from '../domain/errors.ts'
-import { createLogger } from '../domain/logging.ts'
+import { EXIT_OK, EXIT_USAGE, FatalError, isFatalError } from '../domain/errors.ts'
+import { createLogger, type Logger } from '../domain/logging.ts'
 import { openStore } from '../store/db.ts'
-import { parseCliFlags, parseScanArgs, parseStatsArgs } from '../app/args.ts'
-import { UsageError, scanUsage, statsUsage } from '../app/usage.ts'
+import { parseCliFlags, parseScanArgs, parseStatsArgs, parseVerifyArgs } from '../app/args.ts'
+import { UsageError, scanUsage, statsUsage, verifyUsage } from '../app/usage.ts'
 import { runScan, type ScanDeps } from '../app/scan.ts'
 import { renderStats } from '../app/stats.ts'
 import { READER_VERSION, buildArgsJson } from '../app/reader-version.ts'
+import { RATES_VERSION } from '../domain/tokens.ts'
 import { scanCorpus } from '../corpus/normalize.ts'
+import { runVerify } from '../app/verify.ts'
+import type { VerifyDeps } from '../app/verify-types.ts'
+import { verifyExitCode } from '../app/verify-exit.ts'
+import { renderVerify } from '../app/verify-render.ts'
+import { listDir, readFileBytes, statFile } from '../corpus/fs.ts'
+import { readStdin } from './stdin.ts'
 
 export async function runCorpus(argv: readonly string[]): Promise<number> {
   const [subcommand, ...rest] = argv
-  if (subcommand !== 'scan' && subcommand !== 'stats') {
+  if (subcommand !== 'scan' && subcommand !== 'stats' && subcommand !== 'verify') {
     throw new UsageError(
-      `usage: ateam corpus <scan|stats> ...\n\n${scanUsage()}\n\n${statsUsage()}`,
+      `usage: ateam corpus <scan|stats|verify> ...\n\n${scanUsage()}\n\n${statsUsage()}\n\n${verifyUsage()}`,
     )
   }
 
   const { rest: cleanArgv, dbPath, logLevel } = parseCliFlags(rest)
   const logger = createLogger({ level: logLevel, json: false })
+
+  if (subcommand === 'verify') {
+    // NO `openStore` ON THIS PATH — CRITICAL, not incidental. Spec correction
+    // 14 (docs/specs/m0-corpus-seed-fingerprint.md:487) requires `corpus
+    // verify` to "share no code with the production path"; `openStore`
+    // returns the same `QueryApi` the number being checked was produced with,
+    // so importing it here would reconcile production's arithmetic against
+    // itself and call the agreement evidence. `VerifyDeps` (app/verify-types.ts)
+    // enforces this at the type level — no `Store` is representable on it —
+    // but the surrounding code in this function opens a store in a
+    // try/finally on EVERY other branch, which actively suggests doing the
+    // same here. That pull is the failure this comment exists to name: a
+    // future edit that "fixes" the missing store wiring would silently
+    // reintroduce exactly the shared-code path spec:337 forbids, and nothing
+    // downstream would fail loudly — the checks would just quietly start
+    // agreeing with themselves. See `tests/integration/corpus-cli.test.ts`'s
+    // `openStore` spy for the enforcement that does not rely on this comment
+    // being read.
+    return runVerifySubcommand(cleanArgv, logger)
+  }
 
   if (subcommand === 'scan') {
     const options = parseScanArgs(cleanArgv) // throws UsageError before any store opens
@@ -91,4 +121,168 @@ export async function runCorpus(argv: readonly string[]): Promise<number> {
   } finally {
     store.close()
   }
+}
+
+/**
+ * `corpus verify`'s branch. No store, ever — see `runCorpus`'s call site for
+ * why. Reads snapshot A from `--stats-json`'s file when given, else stdin
+ * (read to EOF first, per this task's own instruction — `readStdin` does
+ * that); snapshot B, when given, always comes from `--snapshot-b`'s file
+ * (there is no pipe equivalent — a single stdin stream cannot carry two JSON
+ * documents). `--stats-json`/`--snapshot-b` reads go through `fs.ts`'s
+ * `readFileBytes`, the one sanctioned filesystem choke point, same as every
+ * other file read in this codebase.
+ *
+ * TTY GUARD: a human running `corpus verify` bare, with no pipe and no
+ * `--stats-json`, must see usage immediately, not watch the process hang
+ * reading a stdin no one is typing into. `process.stdin.isTTY` is exactly
+ * Node's own signal for "this is an interactive terminal, not a pipe or
+ * redirected file" — checked BEFORE `readStdin` is ever called, so the hang
+ * this guard exists to prevent cannot occur even transiently.
+ */
+async function runVerifySubcommand(argv: readonly string[], logger: Logger): Promise<number> {
+  const options = parseVerifyArgs(argv) // throws UsageError before any I/O
+
+  if (options.statsJsonFile === undefined && process.stdin.isTTY) {
+    process.stderr.write(`${verifyUsage()}\n`)
+    return EXIT_USAGE
+  }
+
+  // `readStdin` uses `for await`, which REJECTS when the stream emits
+  // `error` — and that rejection has to be caught here, because nothing
+  // above it would. `main`'s catch (cli/index.ts) recognises `UsageError`
+  // and `FatalError` and deliberately rethrows anything else so Node prints
+  // a stack; an unhandled rejection at the top level is a bare exit 1 with a
+  // stack trace, indistinguishable to a caller from a real `FatalError` and
+  // impossible for a CI script to branch on.
+  //
+  // Not an exotic path: this is the DOCUMENTED invocation. In
+  // `ateam corpus stats --json | ateam corpus verify`, anything that kills
+  // the upstream process mid-write — a SQLite lock, an OOM on the 1.2GB
+  // corpus, a Ctrl-C — lands here as EPIPE/ECONNRESET.
+  let statsJson: string
+  if (options.statsJsonFile === undefined) {
+    try {
+      statsJson = await readStdin(process.stdin)
+    } catch (error) {
+      if (isFatalError(error)) throw error
+      throw new FatalError('io-failure', 'failed reading the stats snapshot from stdin', {
+        cause: error,
+      })
+    }
+  } else {
+    statsJson = readIoFile(options.statsJsonFile, 'stats-json')
+  }
+  const statsJsonB =
+    options.snapshotBFile === undefined
+      ? undefined
+      : readIoFile(options.snapshotBFile, 'snapshot-b')
+
+  const deps: VerifyDeps = {
+    statsJson,
+    statsJsonB,
+    root: options.root,
+    readerVersion: READER_VERSION,
+    ratesVersion: RATES_VERSION,
+    logger,
+    listDir,
+    statFile,
+    readFileBytes,
+  }
+
+  // `runVerify` (and `runVerifyIndependent` underneath it) never wraps a raw
+  // `listDir`/`statFile`/`readFileBytes` failure the way `corpus/normalize.ts`
+  // does for `scan` — see those modules' own doc comments: they are Wave 3a
+  // deliverables whose contract is "propagate uncaught", matching
+  // `runVerify`'s "NEVER THROW FOR A CHECK FAILURE" note, which is about
+  // check OUTCOMES, not I/O. An unreadable `--source` therefore surfaces here
+  // as a raw Node `EACCES`/`ENOENT` `Error`, not a `FatalError` — this is the
+  // one place in the verify path that translates it, same posture as
+  // `readIoFile` below and `corpus/normalize.ts`'s identical translation for
+  // `scan`'s `--source`.
+  // NARROW, and the narrowness is the point. A bare `catch` here would
+  // relabel EVERY error `runVerify` can throw as an I/O failure, including
+  // two classes that are emphatically not:
+  //
+  //  - A `FatalError` raised underneath. `errors.ts` states the rule
+  //    outright: no other module catches one, and "catching a FatalError to
+  //    continue is always wrong". Rewriting its `code` is worse than
+  //    catching it — an `invariant-violation` would print as
+  //    "io-failure: corpus root is not a readable directory", sending the
+  //    reader to check permissions on a directory that is perfectly
+  //    readable while the real defect stays hidden.
+  //  - A `TypeError` or any other programming error. `cli/index.ts`
+  //    deliberately rethrows what it does not recognise so Node prints a
+  //    stack; laundering a bug into a diagnosed `FatalError` destroys the
+  //    one artifact that would locate it.
+  //
+  // The consequence is concrete and lands at the worst moment: the first
+  // real 1.2GB scan is the run this harness exists for, and a bug in
+  // verify's own arithmetic on a record shape no fixture carries would
+  // report as a filesystem permissions problem.
+  //
+  // The `isFatalError` line is REDUNDANT and kept deliberately. Measured: a
+  // `FatalError`'s `code` is one of ours (`invariant-violation`, ...), which
+  // fails `isNodeIoError`'s errno shape test, so the second guard already
+  // rethrows it — neutering the first line alone leaves the suite green.
+  // It stays because the two guards answer different questions and only one
+  // of them is a heuristic: "never re-diagnose a modeled fatal" is a rule
+  // from `errors.ts`, while "does this look like errno" is an inference
+  // about an unmodeled error. If the errno test is ever loosened, this line
+  // is what keeps the rule intact. Named as redundant here so nobody
+  // discovers it by mutation and deletes it as dead.
+  let report
+  try {
+    report = runVerify(deps)
+  } catch (error) {
+    if (isFatalError(error)) throw error
+    if (!isNodeIoError(error)) throw error
+    throw new FatalError('io-failure', `corpus root is not a readable directory: ${options.root}`, {
+      cause: error,
+    })
+  }
+  process.stdout.write(`${renderVerify(report, options.json ? 'json' : 'text')}\n`)
+  return verifyExitCode(report)
+}
+
+/**
+ * Reads `--stats-json`/`--snapshot-b`'s file through `fs.ts`'s choke point,
+ * translating a raw Node read failure into `FatalError('io-failure')` — the
+ * same translation `corpus/normalize.ts` performs for an unreadable
+ * `--source`, so an unreadable snapshot FILE and an unreadable corpus ROOT
+ * land on the same exit code (1) for the same reason (a well-formed argument
+ * that turned out not to work, not a malformed one).
+ */
+function readIoFile(path: string, flagName: string): string {
+  try {
+    return readFileBytes(path).toString('utf8')
+  } catch (error) {
+    if (isFatalError(error)) throw error
+    if (!isNodeIoError(error)) throw error
+    throw new FatalError('io-failure', `cannot read --${flagName} file: ${path}`, { cause: error })
+  }
+}
+
+/**
+ * Is this a Node filesystem/stream error, as opposed to a bug?
+ *
+ * Node's I/O errors carry a string `code` in the errno family (`EACCES`,
+ * `ENOENT`, `EPERM`, `ELOOP`, `ENOTDIR`, `EPIPE`, ...). A `TypeError` from a
+ * mistake in our own code carries none. Testing for the shape rather than
+ * enumerating specific codes is deliberate: the set of errno values a
+ * filesystem can produce is long, platform-dependent, and grows, while the
+ * distinction that matters here — "the OS refused" versus "we are wrong" —
+ * is carried by the presence of the field, not by which value it holds.
+ *
+ * `FatalError` also has a `code`, which is why every caller checks
+ * `isFatalError` FIRST: its codes are ours (`io-failure`,
+ * `invariant-violation`, ...), not errno's, and it must pass through
+ * untouched rather than be re-diagnosed.
+ */
+function isNodeIoError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    typeof (error as NodeJS.ErrnoException).code === 'string' &&
+    /^E[A-Z]+$/.test((error as NodeJS.ErrnoException).code ?? '')
+  )
 }

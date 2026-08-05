@@ -4,7 +4,9 @@ import {
   parseCliFlags,
   parseScanArgs,
   parseStatsArgs,
+  parseVerifyArgs,
   SCAN_FLAG_SCHEMA,
+  VERIFY_FLAG_SCHEMA,
 } from '../../src/app/args.ts'
 import { UsageError } from '../../src/app/usage.ts'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../../src/domain/corpus.ts'
@@ -233,6 +235,8 @@ describe('parseCliFlags', () => {
       source: '/x/y',
       since: '2026-08-01',
       concurrency: '4',
+      'stats-json': '/tmp/stats-a.json',
+      'snapshot-b': '/tmp/stats-b.json',
     }
     const scanStringFlags = Object.entries(SCAN_FLAG_SCHEMA)
       .filter(([, schema]) => schema.type === 'string')
@@ -240,11 +244,17 @@ describe('parseCliFlags', () => {
     // `STATS_FLAG_SCHEMA` has no string-typed member today (`--json` is
     // boolean) — `tsc` narrows a `.filter(schema.type === 'string')` over it
     // to a compile-time-always-false comparison, so the loop below is typed
-    // by hand instead. Phase 3.2's `corpus verify` is exactly the kind of
-    // addition expected to give `corpus stats` a string flag; when one
-    // lands, add its name (and a valid sample value below) here so this
-    // block starts covering it.
+    // by hand instead.
     const statsStringFlags: readonly string[] = []
+    // `corpus verify` landed with TWO string flags (`--stats-json`,
+    // `--snapshot-b`) beyond the `--source` it shares with `corpus scan` —
+    // exactly the addition the comment above anticipated. `--source` is
+    // deliberately excluded here (it is already covered by
+    // `scanStringFlags`, and `parseVerifyArgs` validates it identically) so
+    // this list only adds flags scanStringFlags does not already exercise.
+    const verifyStringFlags = Object.entries(VERIFY_FLAG_SCHEMA)
+      .filter(([name, schema]) => schema.type === 'string' && name !== 'source')
+      .map(([name]) => name)
 
     it('has at least one scan string flag to check (a silent empty list would pass every case below)', () => {
       expect(scanStringFlags.length).toBeGreaterThan(0)
@@ -273,5 +283,54 @@ describe('parseCliFlags', () => {
         expect(() => parseStatsArgs(rest)).not.toThrow()
       })
     }
+
+    for (const flag of verifyStringFlags) {
+      it(`--${flag}'s value reaches parseVerifyArgs rather than being rejected as a stray positional`, () => {
+        const value = sampleValue[flag]
+        if (value === undefined) throw new Error(`no sample value declared for --${flag}`)
+        const { rest } = parseCliFlags([`--${flag}`, value, '--db', '/tmp/x.db'])
+        expect(() => parseVerifyArgs(rest)).not.toThrow()
+      })
+    }
+  })
+})
+
+describe('parseVerifyArgs', () => {
+  it('defaults root to a path ending in .claude/projects', () => {
+    const options = parseVerifyArgs([])
+    expect(options.root.endsWith('.claude/projects')).toBe(true)
+  })
+
+  it('uses an explicit --source verbatim', () => {
+    const options = parseVerifyArgs(['--source', '/x/y'])
+    expect(options.root).toBe('/x/y')
+  })
+
+  it('defaults json to false', () => {
+    expect(parseVerifyArgs([]).json).toBe(false)
+  })
+
+  it('sets json true when --json is given', () => {
+    expect(parseVerifyArgs(['--json']).json).toBe(true)
+  })
+
+  it('leaves statsJsonFile undefined when --stats-json is not given', () => {
+    expect(parseVerifyArgs([]).statsJsonFile).toBeUndefined()
+  })
+
+  it('reads --stats-json verbatim', () => {
+    expect(parseVerifyArgs(['--stats-json', '/tmp/a.json']).statsJsonFile).toBe('/tmp/a.json')
+  })
+
+  it('leaves snapshotBFile undefined when --snapshot-b is not given', () => {
+    expect(parseVerifyArgs([]).snapshotBFile).toBeUndefined()
+  })
+
+  it('reads --snapshot-b verbatim', () => {
+    expect(parseVerifyArgs(['--snapshot-b', '/tmp/b.json']).snapshotBFile).toBe('/tmp/b.json')
+  })
+
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseVerifyArgs(['--bogus'])).toThrow(UsageError)
   })
 })
