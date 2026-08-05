@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { buildArgsJson } from '../../src/app/reader-version.ts'
 import {
+  DEFAULT_MACHINE_RUN_OUT,
+  MACHINE_PASS_FLAG_SCHEMA,
   parseCliFlags,
+  parseMachinePassArgs,
+  parseReviewArgs,
   parseSampleArgs,
   parseScanArgs,
   parseStatsArgs,
   parseVerifyArgs,
+  REVIEW_FLAG_SCHEMA,
   SAMPLE_FLAG_SCHEMA,
   SCAN_FLAG_SCHEMA,
   VERIFY_FLAG_SCHEMA,
@@ -475,5 +480,221 @@ describe('parseVerifyArgs', () => {
 
   it('rejects an unknown flag as UsageError', () => {
     expect(() => parseVerifyArgs(['--bogus'])).toThrow(UsageError)
+  })
+})
+
+describe('parseReviewArgs — --label-set', () => {
+  it('is required', () => {
+    expect(() => parseReviewArgs([])).toThrow(UsageError)
+  })
+
+  it('rejects zero', () => {
+    expect(() => parseReviewArgs(['--label-set', '0'])).toThrow(UsageError)
+  })
+
+  it('rejects a negative number', () => {
+    // A bare '-1' following a string-typed flag never reaches this module's
+    // own validation: node:util's parseArgs treats it as ambiguous and
+    // throws first (runParseArgs's TypeError->UsageError translation) — the
+    // exact shape ateam-cim.37 catalogues as a test that cannot fail. The
+    // inline `--label-set=-1` form is what actually exercises
+    // parsePositiveIntFlag's own `parsed <= 0` check.
+    expect(() => parseReviewArgs(['--label-set=-1'])).toThrow(UsageError)
+  })
+
+  it('rejects a non-integer', () => {
+    expect(() => parseReviewArgs(['--label-set', '2.5'])).toThrow(UsageError)
+  })
+
+  it('rejects trailing-garbage input parseInt would silently truncate', () => {
+    expect(() => parseReviewArgs(['--label-set', '3abc'])).toThrow(UsageError)
+  })
+
+  it('rejects non-numeric input', () => {
+    expect(() => parseReviewArgs(['--label-set', 'abc'])).toThrow(UsageError)
+  })
+
+  it('accepts a valid positive integer and brands it', () => {
+    const options = parseReviewArgs(['--label-set', '1'])
+    // LabelSetId is a branded number; at runtime it is still a plain number.
+    expect(options.labelSetId).toBe(1)
+  })
+})
+
+describe('parseReviewArgs — unknown flags', () => {
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseReviewArgs(['--label-set', '1', '--unknown-flag'])).toThrow(UsageError)
+  })
+
+  it('rejects --labeler — there is no such flag', () => {
+    // Regression guard for the anti-anchoring guarantee: ReviewOptions.labeler
+    // is typed 'human' literally in src/label/review.ts, and a --labeler flag
+    // would hole that from outside without touching that file.
+    expect(() => parseReviewArgs(['--label-set', '1', '--labeler', 'human'])).toThrow(UsageError)
+  })
+})
+
+describe('REVIEW_FLAG_SCHEMA', () => {
+  it('declares exactly the one flag parseReviewArgs validates', () => {
+    expect(Object.keys(REVIEW_FLAG_SCHEMA).sort()).toEqual(['label-set'])
+  })
+})
+
+/** A well-formed argv, so each test below can override exactly one flag. */
+function machinePassArgv(overrides: Record<string, string | undefined> = {}): string[] {
+  const values: Record<string, string | undefined> = {
+    in: '/tmp/sample.json',
+    'label-set': '1',
+    model: 'claude-haiku-4-5',
+    ...overrides,
+  }
+  const argv: string[] = []
+  for (const [flag, value] of Object.entries(values)) {
+    if (value === undefined) continue
+    argv.push(`--${flag}`, value)
+  }
+  return argv
+}
+
+describe('parseMachinePassArgs — --in', () => {
+  it('is required', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ in: undefined }))).toThrow(UsageError)
+  })
+
+  it('is used verbatim', () => {
+    expect(parseMachinePassArgs(machinePassArgv({ in: '/x/y/sample.json' })).in).toBe(
+      '/x/y/sample.json',
+    )
+  })
+})
+
+describe('parseMachinePassArgs — --label-set', () => {
+  it('is required', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ 'label-set': undefined }))).toThrow(
+      UsageError,
+    )
+  })
+
+  it('rejects zero', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ 'label-set': '0' }))).toThrow(UsageError)
+  })
+
+  it('rejects a negative number', () => {
+    // Same ateam-cim.37 shape as parseReviewArgs's negative-number test: use
+    // the inline form so the assertion actually reaches parsePositiveIntFlag.
+    expect(() =>
+      parseMachinePassArgs(machinePassArgv({ 'label-set': undefined }).concat('--label-set=-1')),
+    ).toThrow(UsageError)
+  })
+
+  it('rejects a non-integer', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ 'label-set': '2.5' }))).toThrow(UsageError)
+  })
+
+  it('rejects trailing-garbage input parseInt would silently truncate', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ 'label-set': '3abc' }))).toThrow(UsageError)
+  })
+
+  it('rejects non-numeric input', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ 'label-set': 'abc' }))).toThrow(UsageError)
+  })
+
+  it('accepts a valid positive integer and brands it', () => {
+    const options = parseMachinePassArgs(machinePassArgv({ 'label-set': '7' }))
+    expect(options.labelSetId).toBe(7)
+  })
+})
+
+describe('parseMachinePassArgs — --model', () => {
+  it('is required', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ model: undefined }))).toThrow(UsageError)
+  })
+
+  it('is used verbatim as runner.model', () => {
+    const options = parseMachinePassArgs(machinePassArgv({ model: 'claude-opus-4' }))
+    expect(options.runner.model).toBe('claude-opus-4')
+  })
+})
+
+describe('parseMachinePassArgs — --transport', () => {
+  it('defaults to claude-cli when omitted', () => {
+    const options = parseMachinePassArgs(machinePassArgv())
+    expect(options.runner.transport).toBe('claude-cli')
+  })
+
+  it('accepts codex-cli', () => {
+    const options = parseMachinePassArgs(machinePassArgv({ transport: 'codex-cli' }))
+    expect(options.runner.transport).toBe('codex-cli')
+  })
+
+  it('accepts anthropic-api', () => {
+    const options = parseMachinePassArgs(machinePassArgv({ transport: 'anthropic-api' }))
+    expect(options.runner.transport).toBe('anthropic-api')
+  })
+
+  it('rejects an unknown transport', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ transport: 'ollama' }))).toThrow(UsageError)
+  })
+})
+
+describe('parseMachinePassArgs — --out', () => {
+  it('defaults to data/labels/machine-run.json when omitted', () => {
+    // Asserts the literal path, not just equality with DEFAULT_MACHINE_RUN_OUT
+    // — comparing the parser's output to the same constant it was built from
+    // would still pass if that constant's value silently changed.
+    const options = parseMachinePassArgs(machinePassArgv())
+    expect(options.out).toBe('data/labels/machine-run.json')
+    expect(options.out).toBe(DEFAULT_MACHINE_RUN_OUT)
+  })
+
+  it('uses an explicit --out verbatim', () => {
+    const options = parseMachinePassArgs(machinePassArgv({ out: '/tmp/run.json' }))
+    expect(options.out).toBe('/tmp/run.json')
+  })
+})
+
+describe('parseMachinePassArgs — --dry-run', () => {
+  it('defaults to false when omitted', () => {
+    expect(parseMachinePassArgs(machinePassArgv()).dryRun).toBe(false)
+  })
+
+  it('is true when passed', () => {
+    const options = parseMachinePassArgs([...machinePassArgv(), '--dry-run'])
+    expect(options.dryRun).toBe(true)
+  })
+})
+
+describe('parseMachinePassArgs — runner shape', () => {
+  it('sets runner.id to classifier-bulk', () => {
+    expect(parseMachinePassArgs(machinePassArgv()).runner.id).toBe('classifier-bulk')
+  })
+
+  it('does not set maxConcurrency or timeoutMs — no flag supplies them yet', () => {
+    const { runner } = parseMachinePassArgs(machinePassArgv())
+    expect('maxConcurrency' in runner).toBe(false)
+    expect('timeoutMs' in runner).toBe(false)
+  })
+})
+
+describe('parseMachinePassArgs — unknown flags', () => {
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseMachinePassArgs([...machinePassArgv(), '--unknown-flag'])).toThrow(UsageError)
+  })
+
+  it('rejects --inspect-payload — there is no such flag', () => {
+    // Regression guard: shipping a flag that routes to dryRunClassify would
+    // invoke a known-broken path (ateam-cim.44) — console.logs full prompt
+    // text and makes real countTokens calls despite being a "dry" run.
+    expect(() => parseMachinePassArgs([...machinePassArgv(), '--inspect-payload'])).toThrow(
+      UsageError,
+    )
+  })
+})
+
+describe('MACHINE_PASS_FLAG_SCHEMA', () => {
+  it('declares exactly the six flags parseMachinePassArgs validates', () => {
+    expect(Object.keys(MACHINE_PASS_FLAG_SCHEMA).sort()).toEqual(
+      ['in', 'label-set', 'transport', 'model', 'out', 'dry-run'].sort(),
+    )
   })
 })

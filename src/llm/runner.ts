@@ -1,4 +1,7 @@
 import type { TokenUsage } from '../domain/index.ts'
+import { createCliClassifier } from './cli-classifier.ts'
+import type { CliClassifierDeps } from './cli-classifier.ts'
+import type { Classifier } from './types.ts'
 
 /**
  * The transport-agnosticism seam.
@@ -112,3 +115,69 @@ export interface RunnerReport {
  * retry would have already succeeded.
  */
 export const DEFAULT_RUNNER_TIMEOUT_MS = 30_000
+
+/**
+ * `createClassifierFor`'s deps parameter. Currently a bare alias for
+ * `CliClassifierDeps` — it provides NO insulation of its own yet, since only
+ * the `claude-cli` case is wired. It exists as a distinct name (rather than
+ * call sites importing `CliClassifierDeps` directly) so that widening it into
+ * a real union or intersection later — once `codex-cli`/`anthropic-api` have
+ * their own dep shapes — is a change to this one line, not to every call
+ * site's import.
+ */
+export type ClassifierDeps = CliClassifierDeps
+
+/**
+ * THE TRANSPORT-AGNOSTICISM SEAM. One factory, a `switch` on
+ * `runner.transport`, and a `never`-checked default — the codebase's
+ * existing exhaustiveness idiom (`app/verify-types.ts:217`'s
+ * `AllChecksCovered`). Adding a `RunnerTransport` member is MEANT to fail
+ * `pnpm typecheck` here until a `case` for it exists; see
+ * `RunnerTransport`'s own doc comment for why that is the design working
+ * rather than a problem with the change.
+ *
+ * Deliberately NOT a `Record<RunnerTransport, TransportAdapter>` table — see
+ * this module's doc comment and the plan at ateam-cim.41 for why a
+ * `buildArgv`/`parseEnvelope` shape would hardcode subprocess-ness into an
+ * abstraction that `anthropic-api` (HTTP) and a future local model (also
+ * HTTP) cannot join. `Classifier` is the seam; this switch is just how a
+ * `Runner` picks which implementation of it to construct.
+ *
+ * Returns a `Promise<Classifier>` even though the only wired case
+ * (`claude-cli`) has no internal `await` — `createCliClassifier` builds its
+ * argv and closures synchronously. The signature stays `Promise`-returning
+ * anyway, matching `createFixtureClassifier` (recorded.ts:92)'s identical
+ * choice for the identical reason: `anthropic-api`, once wired, delegates to
+ * `createLiveClassifier`, and a *future* local-model or codex-cli case may
+ * need to probe an endpoint or load config before it can construct its
+ * `Classifier` — genuinely asynchronous work. Changing the signature to
+ * synchronous now and back to async the day that lands would break every
+ * call site twice for no reason; async from the start costs one
+ * eslint-disable comment today and nothing tomorrow.
+ */
+// eslint-disable-next-line @typescript-eslint/require-await -- see doc comment above: the signature stays async even on the one currently-wired path with no internal await.
+export async function createClassifierFor(
+  runner: Runner,
+  deps: ClassifierDeps,
+): Promise<Classifier> {
+  switch (runner.transport) {
+    case 'claude-cli':
+      return createCliClassifier(runner, deps)
+    case 'codex-cli':
+      throw new Error(
+        `Runner "${runner.id}": transport "codex-cli" is not yet implemented. ` +
+          'Its CLI shape is probed (exec, --json, --output-schema <FILE>, stdin prompts) ' +
+          'but createClassifierFor has no case for it yet — see ateam-cim.41.',
+      )
+    case 'anthropic-api':
+      throw new Error(
+        `Runner "${runner.id}": transport "anthropic-api" is not yet implemented here. ` +
+          'createLiveClassifier (client.ts) already exists and this case will delegate to it ' +
+          'once ANTHROPIC_API_KEY is available — not wired now because there is no key to test it against.',
+      )
+    default: {
+      const exhaustive: never = runner.transport
+      throw new Error(`Unhandled RunnerTransport: ${String(exhaustive)}`)
+    }
+  }
+}

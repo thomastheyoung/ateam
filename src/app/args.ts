@@ -2,8 +2,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../domain/corpus.ts'
+import { asLabelSetId, type LabelSetId } from '../domain/ids.ts'
 import type { LogLevel } from '../domain/logging.ts'
 import type { SampleStrategy } from '../domain/labels.ts'
+import type { Runner, RunnerTransport } from '../llm/runner.ts'
 import { UsageError } from './usage.ts'
 
 /**
@@ -293,6 +295,167 @@ export function parseSampleArgs(argv: readonly string[]): SampleOptions {
     out: values.out,
     strategy,
     noStore: values['no-store'] ?? false,
+  }
+}
+
+/**
+ * `label review`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment.
+ *
+ * `--label-set` ONLY. Two flags this schema deliberately does NOT have:
+ *
+ *   - `--file`, against spec:80. `runSampleDraw` never sets `spec.id`
+ *     (`app/sample.ts:59-65`), so a written sample artifact carries no id for
+ *     a `--file` flag to read back — `serializeSample` DOES emit `spec.id`
+ *     when present (`label/sample.ts:225-235`), so this is a gap in the
+ *     PRODUCER, not the format; a future reader must not "fix" the
+ *     serializer to compensate. Nor is content-matching (seed/n/strategy) a
+ *     fallback: `label_sets` has no UNIQUE constraint on `(seed, n,
+ *     strategy)` (`0001_init.sql:172-178`), and
+ *     `tests/integration/label-cli.test.ts:181-198` PINS two same-seed draws
+ *     under different ids as normal — guessing would silently split 200
+ *     labels across two label sets.
+ *   - `--labeler`. `ReviewOptions.labeler` is typed `'human'` LITERALLY
+ *     (`src/label/review.ts:63`), and that literal type is the anti-anchoring
+ *     guarantee that a hand-labeling session can never be pointed at a
+ *     machine labeler by accident. A flag here would hole that guarantee from
+ *     outside without touching `review.ts` itself.
+ */
+export const REVIEW_FLAG_SCHEMA = {
+  'label-set': { type: 'string' },
+} as const
+
+/**
+ * The effective, validated options `label review` runs with. `labelSetId` is
+ * BRANDED HERE, at the parser, not left as a raw number for a later module to
+ * brand: `asLabelSetId` is an assertion, not a validation (`domain/ids.ts:36-
+ * 39`), so the positivity check that justifies trusting it must happen at the
+ * same boundary that produces the brand. Splitting the check from the brand
+ * would put the assertion in a module that never saw the raw flag.
+ */
+export interface ReviewCliOptions {
+  readonly labelSetId: LabelSetId
+}
+
+/**
+ * Parses and validates `label review` arguments.
+ *
+ * Reuses `parsePositiveIntFlag` — it takes the flag name as DATA, so no new
+ * error strings are needed for this second caller. `label_sets.id` is an
+ * `INTEGER PRIMARY KEY` (`0001_init.sql`), so SQLite rowids start at 1;
+ * positive-int is the correct domain here, unlike `--seed` above, which
+ * legitimately allows 0 and uses `parseSeedFlag` instead.
+ */
+export function parseReviewArgs(argv: readonly string[]): ReviewCliOptions {
+  const { values } = runParseArgs(argv, REVIEW_FLAG_SCHEMA)
+
+  const labelSetId = parsePositiveIntFlag('label-set', values['label-set'])
+
+  return { labelSetId: asLabelSetId(labelSetId) }
+}
+
+/**
+ * `label machine-pass`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
+ * comment.
+ *
+ * `--in`, `--label-set`, and `--model` are all REQUIRED, for the same reason
+ * `label sample`'s `--n`/`--seed`/`--out` are: a machine pass over an
+ * implicit file or an implicit model produces a band whose provenance cannot
+ * be reconstructed, and criterion 4's whole point is that the band is
+ * provably tied to ONE sample and ONE model. `--label-set` is required HERE
+ * TOO, not only in `label review`: `runMachinePass` cannot obtain it from
+ * `--in` (same "the artifact carries no id" reason as `REVIEW_FLAG_SCHEMA`'s
+ * doc comment) — the committed band record must carry `labelSetId` to be
+ * provably tied to this sample, and only a flag can supply it.
+ *
+ * `--transport` and `--out` both default, because each has a real, named
+ * default choice rather than an absence of one — same reasoning as
+ * `--strategy` in `SAMPLE_FLAG_SCHEMA`. `--dry-run` defaults to false.
+ *
+ * NO `--inspect-payload` flag. It would route to `dryRunClassify`, which
+ * `console.log`s every prompt's full text (`client.ts:110`) and makes 201
+ * real `countTokens` calls because `checkCacheMinimum` (`client.ts:289-298`)
+ * runs BEFORE the dryRun branch — defects filed as `ateam-cim.44`. Shipping a
+ * flag whose only behavior is to invoke a known-broken path is not elegance.
+ */
+export const MACHINE_PASS_FLAG_SCHEMA = {
+  in: { type: 'string' },
+  'label-set': { type: 'string' },
+  transport: { type: 'string' },
+  model: { type: 'string' },
+  out: { type: 'string' },
+  'dry-run': { type: 'boolean' },
+} as const
+
+/**
+ * The path `label machine-pass` writes its full per-item run record to when
+ * `--out` is not given. A defaulting flag keeps this path decision here, in
+ * `args.ts`, where every other path decision in this file lives, rather than
+ * hardcoding it inside `app/machine-pass.ts` — a module that is forbidden
+ * from writing files itself (see that module's doc comment).
+ */
+export const DEFAULT_MACHINE_RUN_OUT = 'data/labels/machine-run.json'
+
+/**
+ * The effective, validated options `label machine-pass` runs with. `runner`
+ * is built HERE, from `--transport` and `--model`, rather than left as two
+ * loose fields for `app/machine-pass.ts` to assemble — assembling a `Runner`
+ * is itself a flag-validation concern (an unknown transport is a `UsageError`
+ * exactly like an unknown `--strategy`), so it belongs at this boundary.
+ */
+export interface MachinePassOptions {
+  readonly in: string
+  readonly labelSetId: LabelSetId
+  readonly runner: Runner
+  readonly out: string
+  readonly dryRun: boolean
+}
+
+/**
+ * Validates `--transport` against `RunnerTransport`, mirroring
+ * `parseStrategyFlag`'s shape exactly: an omitted value defaults to the
+ * project's first-shipped transport, and any other string is rejected by
+ * name rather than silently coerced.
+ */
+function parseTransportFlag(raw: string | undefined): RunnerTransport {
+  if (raw === undefined) return 'claude-cli'
+  if (raw === 'claude-cli' || raw === 'codex-cli' || raw === 'anthropic-api') return raw
+  throw new UsageError(`--transport must be one of claude-cli, codex-cli, anthropic-api: ${raw}`)
+}
+
+/**
+ * Parses and validates `label machine-pass` arguments.
+ *
+ * ALL validation happens here, before `src/cli/label.ts` reads `--in` or
+ * `app/machine-pass.ts` invokes a classifier — same discipline as
+ * `parseScanArgs`'s and `parseSampleArgs`'s doc comments state for their own
+ * commands.
+ */
+export function parseMachinePassArgs(argv: readonly string[]): MachinePassOptions {
+  const { values } = runParseArgs(argv, MACHINE_PASS_FLAG_SCHEMA)
+
+  if (values.in === undefined) throw new UsageError('--in is required')
+  const labelSetId = asLabelSetId(parsePositiveIntFlag('label-set', values['label-set']))
+  if (values.model === undefined) throw new UsageError('--model is required')
+
+  const transport = parseTransportFlag(values.transport)
+
+  // `Runner.maxConcurrency`/`timeoutMs` are optional and unset by any flag in
+  // this iteration; exactOptionalPropertyTypes forbids assigning `undefined`
+  // to them explicitly, so they are simply omitted rather than spread in —
+  // see parseScanArgs's `since` handling above for the identical idiom
+  // applied to a flag that IS sometimes present.
+  const runner: Runner = {
+    id: 'classifier-bulk',
+    transport,
+    model: values.model,
+  }
+
+  return {
+    in: values.in,
+    labelSetId,
+    runner,
+    out: values.out ?? DEFAULT_MACHINE_RUN_OUT,
+    dryRun: values['dry-run'] ?? false,
   }
 }
 

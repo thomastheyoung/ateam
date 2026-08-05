@@ -96,6 +96,16 @@ export default defineConfig({
         // that cannot fail.
         'src/app/review.ts': { lines: 90, branches: 85, functions: 90 },
         'src/app/review-io.ts': { lines: 90, branches: 85, functions: 90 },
+        // The subprocess classifier and the transport seam. Same rule as the
+        // two above: a bug here is a plausible wrong answer, not a failure.
+        // `cli-classifier.ts` maps a CLI envelope onto labels — a mis-parse
+        // produces a wrong LABEL, not a crash, and those labels become the
+        // observed feedback rate that criterion 4's committed band is computed
+        // from. `runner.ts` decides which transport backs a run at all; its
+        // exhaustive switch is what makes adding a transport a compile error
+        // rather than a silent fall-through to the wrong classifier.
+        'src/llm/cli-classifier.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/llm/runner.ts': { lines: 90, branches: 85, functions: 90 },
         // The subprocess choke point is deliberately NOT armed above the 70%
         // floor, and the silence would otherwise read as an oversight. It sits
         // in the same position as `corpus/fs.ts`: a thin wrapper over a Node

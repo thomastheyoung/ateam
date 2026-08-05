@@ -27,6 +27,8 @@ export function usageText(): string {
     '  corpus stats [--json]',
     '  corpus verify [--stats-json <file>] [--snapshot-b <file>] [--source <path>] [--json]',
     '  label sample --n <count> --seed <int> --out <file> [--strategy <uniform|stratified>] [--no-store]',
+    '  label review --label-set <id>',
+    '  label machine-pass --in <file> --label-set <id> --model <name> [--transport <t>] [--out <file>] [--dry-run]',
   ].join('\n')
 }
 
@@ -92,5 +94,39 @@ export function sampleUsage(): string {
     '  --out         Path to write the serialized sample artifact. Required.',
     '  --strategy    uniform (default) or stratified (by project).',
     '  --no-store    Do not record this draw as a label set in the store.',
+  ].join('\n')
+}
+
+/**
+ * `label review` usage.
+ *
+ * `--label-set` is the only flag — see `parseReviewArgs`'s doc comment
+ * (`app/args.ts`) for why neither `--file` nor `--labeler` exist.
+ */
+export function reviewUsage(): string {
+  return [
+    'usage: ateam label review --label-set <id>',
+    '',
+    '  --label-set   Id of the label set to review. Required, positive integer.',
+  ].join('\n')
+}
+
+/**
+ * `label machine-pass` usage.
+ *
+ * `--in`, `--label-set`, and `--model` are all required — see
+ * `parseMachinePassArgs`'s doc comment (`app/args.ts`) for why none of the
+ * three may silently default.
+ */
+export function machinePassUsage(): string {
+  return [
+    'usage: ateam label machine-pass --in <file> --label-set <id> --model <name> [--transport <t>] [--out <file>] [--dry-run]',
+    '',
+    '  --in            Path to a serialized sample artifact. Required.',
+    '  --label-set     Id of the label set this sample was drawn into. Required, positive integer.',
+    '  --model         Model name to classify with. Required.',
+    '  --transport     claude-cli (default), codex-cli, or anthropic-api.',
+    '  --out           Path to write the full run record. Defaults to data/labels/machine-run.json.',
+    '  --dry-run       Print item count and estimated cost; make zero classifier calls.',
   ].join('\n')
 }
