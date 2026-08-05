@@ -263,6 +263,22 @@ function extractTextIndependent(content: unknown): string | null {
  * that disagree with the top-level totals, so summing them would be
  * unmistakably wrong rather than plausibly wrong.
  */
+/**
+ * NOTE on the two `null` returns below: they are currently INDISTINGUISHABLE
+ * from returning a zero-filled `TokenSums`, and that is by construction, not
+ * by oversight. The caller adds the result into four running sums, so "no
+ * usage" and "all four zero" contribute identically — measured, replacing
+ * either `null` with zeros leaves the suite green, and no test can separate
+ * them because there is no observable difference to separate.
+ *
+ * Kept as `null` rather than collapsed, because the two mean different
+ * things to a reader and the distinction becomes real the moment anything
+ * counts assistant TURNS (as `stats.ts`'s `byModel[].turns` already does on
+ * the production side): a record with no `usage` is not a turn that used zero
+ * tokens, it is a record this function could not read. Do not "simplify" this
+ * into zeros — that is the edit that would make a future turn count wrong,
+ * silently, with nothing here to catch it.
+ */
 function readTokenUsage(record: Record<string, unknown>): TokenSums | null {
   const message = record.message
   if (!isRecord(message)) return null

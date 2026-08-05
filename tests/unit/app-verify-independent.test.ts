@@ -197,6 +197,91 @@ describe('runVerifyIndependent: corrupt lines', () => {
   })
 })
 
+describe('runVerifyIndependent: assistant records with absent or partial usage', () => {
+  // These three cover `readTokenUsage`'s two early returns and `getNumber`'s
+  // default — the branches PE review measured as uncovered in this module,
+  // and the reason its branch coverage sat at 83%. They are not padding: a
+  // mutation returning zero-filled sums instead of `null` passed 10/10,
+  // meaning nothing pinned what happens when the corpus hands verify a shape
+  // it did not expect.
+
+  it('skips an assistant record whose message carries no usage object', () => {
+    const root = makeTempDir('verify-no-usage')
+    const noUsage = JSON.stringify({
+      type: 'assistant',
+      uuid: '00000000-0000-4000-8000-0000000000c1',
+      parentUuid: null,
+      sessionId: '00000000-0000-4000-8000-0000000000c0',
+      timestamp: '2026-08-04T12:00:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'reply' }] },
+    })
+    writeTempFileIn(root, 'proj/no-usage.jsonl', `${noUsage}\n`)
+
+    const result = runVerifyIndependent(realDeps(), root)
+
+    // Non-degenerate first: the record WAS read and parsed. Otherwise the
+    // zero sums below would be satisfied by a walk that skipped the file.
+    expect(result.jsonParsedLines).toBe(1)
+    expect(result.corruptLines).toBe(0)
+
+    // Contributes nothing rather than throwing or fabricating a zero turn.
+    expect(result.tokenSums).toEqual({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0 })
+  })
+
+  it('skips an assistant record with no message object at all', () => {
+    const root = makeTempDir('verify-no-message')
+    const noMessage = JSON.stringify({
+      type: 'assistant',
+      uuid: '00000000-0000-4000-8000-0000000000d1',
+      parentUuid: null,
+      sessionId: '00000000-0000-4000-8000-0000000000d0',
+      timestamp: '2026-08-04T12:00:00.000Z',
+    })
+    writeTempFileIn(root, 'proj/no-message.jsonl', `${noMessage}\n`)
+
+    const result = runVerifyIndependent(realDeps(), root)
+
+    expect(result.jsonParsedLines).toBe(1)
+    expect(result.tokenSums).toEqual({ input: 0, output: 0, cacheCreation: 0, cacheRead: 0 })
+  })
+
+  it('treats a missing usage field as 0, never NaN', () => {
+    // The reason `getNumber` defaults to 0 rather than reading the field
+    // straight through. A single `NaN` propagates through every subsequent
+    // addition, so ONE partial record would make all four totals `NaN` — and
+    // check 4 compares them integer-exact, so it would fail with a diagnosis
+    // pointing at the store rather than at the one malformed record.
+    const root = makeTempDir('verify-partial-usage')
+    const partial = JSON.stringify({
+      type: 'assistant',
+      uuid: '00000000-0000-4000-8000-0000000000e1',
+      parentUuid: null,
+      sessionId: '00000000-0000-4000-8000-0000000000e0',
+      timestamp: '2026-08-04T12:00:00.000Z',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'reply' }],
+        // `output_tokens` present, the other three absent entirely.
+        usage: { output_tokens: 50 },
+      },
+    })
+    writeTempFileIn(root, 'proj/partial-usage.jsonl', `${partial}\n`)
+
+    const result = runVerifyIndependent(realDeps(), root)
+
+    // The present field survives...
+    expect(result.tokenSums.output).toBe(50)
+    // ...and the absent three are 0, not NaN. Asserted with Number.isNaN
+    // explicitly because `expect(NaN).toBe(0)` and `toEqual` both report a
+    // confusing diff for this case, and because NaN is the specific value
+    // this test exists to exclude.
+    expect(Number.isNaN(result.tokenSums.input)).toBe(false)
+    expect(result.tokenSums.input).toBe(0)
+    expect(result.tokenSums.cacheCreation).toBe(0)
+    expect(result.tokenSums.cacheRead).toBe(0)
+  })
+})
+
 describe('runVerifyIndependent: token sums', () => {
   it('sums four separate totals and ignores usage.iterations entirely', () => {
     const root = makeTempDir('verify-cache-heavy')
