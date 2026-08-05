@@ -5,6 +5,7 @@ import { scanCorpus } from '../../src/corpus/normalize.ts'
 import { openStore } from '../../src/store/db.ts'
 import { runScan, type ScanDeps, type ScanSink } from '../../src/app/scan.ts'
 import { renderStats } from '../../src/app/stats.ts'
+import { canonicalJson } from '../../src/domain/canonical.ts'
 import { READER_VERSION, buildArgsJson } from '../../src/app/reader-version.ts'
 import { silentLogger } from '../../src/domain/logging.ts'
 import { fixturePath, readFixture } from '../helpers/fixtures.ts'
@@ -178,7 +179,43 @@ describe('corpus CLI wiring: scan twice is idempotent (criterion 3)', () => {
       store2.close()
     }
 
-    expect(secondJson).toBe(firstJson)
+    // `lastScanRunId`/`lastScanFinishedAt` are the verify check-8 fence
+    // (types.ts's doc comment on `CorpusStats.lastScanRunId`) and are
+    // SUPPOSED to differ across two real scans — that is the entire point of
+    // the fence, and the reason this test could not simply assert
+    // `secondJson === firstJson` unmodified once the fence exists. Comparing
+    // the two payloads with the fence fields stripped keeps this test's
+    // original claim (everything else about the corpus is byte-identical
+    // across an idempotent rescan) while asserting separately, below, that
+    // the fence itself did move — otherwise a fence that silently stopped
+    // updating would make this "diff" pass having again proven nothing.
+    // Re-serialized through `canonicalJson` so this stays a BYTE comparison,
+    // which is what the comment above still calls it and what criterion 3
+    // actually says. `toEqual` on the two parsed objects is structural
+    // equality — a strictly weaker claim than the `toBe` this test made
+    // before the fence existed, and weakening an assertion as a side effect
+    // of adding a field is how a test quietly stops testing what it is named
+    // for.
+    //
+    // Honesty about what this does NOT buy: it does not catch a
+    // `canonicalJson` that stopped sorting keys. Both payloads are built by
+    // the same code in the same process, so their key order agrees either
+    // way — verified by mutation, sorting disabled, still green. Key-order
+    // stability is a cross-BUILD property and needs the golden files, not
+    // this test.
+    const stripFence = (json: string): string => {
+      const parsed = JSON.parse(json) as Record<string, unknown>
+      const { lastScanRunId, lastScanFinishedAt, ...rest } = parsed
+      void lastScanRunId
+      void lastScanFinishedAt
+      return canonicalJson(rest)
+    }
+    expect(stripFence(secondJson)).toBe(stripFence(firstJson))
+
+    const firstFence = JSON.parse(firstJson) as { lastScanRunId: number }
+    const secondFence = JSON.parse(secondJson) as { lastScanRunId: number }
+    expect(typeof firstFence.lastScanRunId).toBe('number')
+    expect(secondFence.lastScanRunId).toBeGreaterThan(firstFence.lastScanRunId)
   })
 })
 

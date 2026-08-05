@@ -857,6 +857,20 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
 
   const branchStats = computeBranchStats(db)
 
+  // The verify check-8 fence (types.ts's doc comment on `lastScanRunId` has
+  // the full argument). `WHERE finished_at IS NOT NULL` is not decorative:
+  // an aborted scan (src/app/scan.ts PROPERTY 2) commits a
+  // `scan_runs` row with `finished_at` still NULL, by design, to record
+  // "started, did not finish" honestly. `ORDER BY id DESC` alone — i.e.
+  // `MAX(id)` — would let that aborted row advance the fence anyway, since
+  // ids increase regardless of whether the run finished, and a fence that
+  // moves on an aborted run defeats the reason it exists.
+  const lastFinishedRun = db
+    .prepare<[], { readonly id: number; readonly finished_at: string }>(
+      'SELECT id, finished_at FROM scan_runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1',
+    )
+    .get()
+
   return {
     filesSeen,
     filesParsed,
@@ -871,6 +885,8 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
     anomalyCounts,
     rejectionsByField: rejectionRows.map((row) => ({ field: row.field, count: row.c })),
     branchStats,
+    lastScanRunId: lastFinishedRun?.id ?? null,
+    lastScanFinishedAt: lastFinishedRun?.finished_at ?? null,
   }
 }
 

@@ -56,6 +56,44 @@ export interface CorpusStats {
   /** Schema rejections ranked by field — the spec requires per-field ranking. */
   readonly rejectionsByField: readonly { readonly field: string; readonly count: number }[]
   readonly branchStats: BranchStats
+  /**
+   * The fence `corpus verify`'s check 8 (double-scan row identity) needs to
+   * avoid passing vacuously. Without an identifier for WHICH scan produced a
+   * given `corpus stats --json` dump, two dumps of an UNCHANGED database are
+   * byte-identical, and a check that diffs them "passes" having proven
+   * nothing — the exact "test that cannot fail" shape this project hit four
+   * times in Phase 3.1 (`bd memories test-blind-spot`). `lastScanRunId`
+   * changing between two dumps is the evidence that a scan actually ran
+   * between them; if it does not change, check 8 has no business claiming it
+   * verified anything.
+   *
+   * Both fields are `null`, never `0` or `''`, for a store that has never
+   * completed a scan — `0` would be indistinguishable from a real (if
+   * implausible) run id in a future comparison, and `null` is the honest
+   * "this genuinely has not happened yet."
+   *
+   * `lastScanFinishedAt` is DIAGNOSTIC, never the fence. `finishRun` stamps
+   * `new Date().toISOString()` — millisecond resolution — so two runs that
+   * complete inside the same millisecond share a timestamp while their ids
+   * still differ. That is unreachable on the real corpus (ADR-0002 measures
+   * 5-7s per scan) but routine on the near-empty stores a test or a dry run
+   * uses, which is precisely where a check written against the timestamp
+   * would turn into the vacuous pass this fence exists to prevent. Compare
+   * `lastScanRunId` when asserting that a scan happened; read this one only
+   * to tell a human WHEN.
+   *
+   * Subtlety: this identifies the latest FINISHED run, not the latest
+   * STARTED one. `scan.ts`'s abort path deliberately leaves
+   * `scan_runs.finished_at` NULL — "started, did not finish" is a correct,
+   * readable record, not a bug (see `src/app/scan.ts`, PROPERTY 2). If this
+   * fence tracked `MAX(id)` instead, an aborted scan sitting between two
+   * `corpus stats` snapshots would still advance it, and check 8 would then
+   * grade a database whose second scan never completed — reintroducing the
+   * vacuous pass from a different direction, just with an id that happens to
+   * change instead of one that doesn't.
+   */
+  readonly lastScanRunId: number | null
+  readonly lastScanFinishedAt: string | null
 }
 
 export interface ModelUsage {

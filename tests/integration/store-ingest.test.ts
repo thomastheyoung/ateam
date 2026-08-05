@@ -439,6 +439,105 @@ describe('openStore', () => {
     })
   })
 
+  describe('corpusStats — scan-run fence (verify check 8)', () => {
+    // A placeholder ScanSummary: `finishRun` ignores it entirely (see db.ts's
+    // comment on `finishRun` — `scan_runs` carries only start/finish
+    // timestamps, reader version and args, nothing from the summary), so its
+    // field values are irrelevant to every test below.
+    const EMPTY_SUMMARY = {
+      filesSeen: 0,
+      filesParsed: 0,
+      filesSkipped: 0,
+      filesByDepth: {},
+      sessions: 0,
+      projects: 0,
+      humanPrompts: 0,
+      totalUserRecords: 0,
+      unknownTypeCounts: {},
+      anomalyCounts: {
+        'corrupt-line': 0,
+        'unknown-record-type': 0,
+        'schema-mismatch': 0,
+        'missing-leaf': 0,
+        'orphan-record': 0,
+        cycle: 0,
+        'duplicate-uuid': 0,
+        'unexpected-depth': 0,
+        'multiple-session-ids': 0,
+      },
+      elapsedMs: 0,
+    }
+
+    it('a store that has never scanned reports null, not 0', () => {
+      // 0 would be indistinguishable from a real (if implausible) run id in a
+      // future comparison; null is the only honest "never happened" value.
+      const store = openStore({ path: makeTempDbPath() })
+
+      const stats = store.query.corpusStats()
+      expect(stats.lastScanRunId).toBeNull()
+      expect(stats.lastScanFinishedAt).toBeNull()
+
+      store.close()
+    })
+
+    it('a second FINISHED scan changes lastScanRunId', () => {
+      const store = openStore({ path: makeTempDbPath() })
+
+      const firstRun = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.finishRun(firstRun, EMPTY_SUMMARY)
+      const firstStats = store.query.corpusStats()
+
+      // Absolutely first, then relatively — two nulls are also "equal", so a
+      // bare `not.toBe` between first and second would pass even if the fence
+      // never left null. Pin the first value as a real, positive run id
+      // before comparing it to the second.
+      expect(typeof firstStats.lastScanRunId).toBe('number')
+      expect(firstStats.lastScanRunId).toBeGreaterThan(0)
+
+      // `lastScanFinishedAt` needs its own absolute anchor, and for a reason
+      // its sibling does not have: `string | null` makes `null` a LEGAL
+      // inhabitant, so `tsc` cannot tell a real timestamp from a field the
+      // query forgot to read. Asserting only `toBeNull` on an empty store
+      // (the test above) passes just as happily when the SELECT column is
+      // dropped entirely — measured: hardcoding this field to `null` left all
+      // 559 tests green. These two lines are what make that mutation red.
+      expect(firstStats.lastScanFinishedAt).not.toBeNull()
+      expect(firstStats.lastScanFinishedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+
+      const secondRun = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.finishRun(secondRun, EMPTY_SUMMARY)
+      const secondStats = store.query.corpusStats()
+
+      expect(secondStats.lastScanRunId).toBeGreaterThan(firstStats.lastScanRunId!)
+
+      store.close()
+    })
+
+    it('an ABORTED run does not advance the fence', () => {
+      // "Aborted" here means exactly what src/app/scan.ts's PROPERTY 2
+      // describes: beginRun with no matching finishRun, leaving
+      // scan_runs.finished_at NULL as an honest "started, did not finish"
+      // record. This is the test that proves `WHERE finished_at IS NOT NULL`
+      // in computeCorpusStats is doing real work — without that clause, the
+      // aborted run's higher id would win under a bare `ORDER BY id DESC`.
+      const store = openStore({ path: makeTempDbPath() })
+
+      const finishedRun = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.finishRun(finishedRun, EMPTY_SUMMARY)
+      const statsAfterFinished = store.query.corpusStats()
+      expect(statsAfterFinished.lastScanRunId).toBe(Number(finishedRun))
+
+      // Begun, never finished.
+      store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      const statsAfterAbort = store.query.corpusStats()
+
+      expect(statsAfterAbort.lastScanRunId).toBe(Number(finishedRun))
+      expect(statsAfterAbort.lastScanRunId).toBe(statsAfterFinished.lastScanRunId)
+
+      store.close()
+    })
+  })
+
   describe('query', () => {
     it('prompts() orders by (session_id, uuid) regardless of insertion order', () => {
       const store = openStore({ path: makeTempDbPath() })

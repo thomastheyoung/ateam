@@ -51,6 +51,8 @@ const ZERO_STATS: CorpusStats = {
     abandonedPrompts: 0,
     finalPathPrompts: 0,
   },
+  lastScanRunId: null,
+  lastScanFinishedAt: null,
 }
 
 function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
@@ -103,6 +105,8 @@ function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
       abandonedPrompts: 214,
       finalPathPrompts: 797,
     },
+    lastScanRunId: 42,
+    lastScanFinishedAt: '2026-08-01T00:00:00.000Z',
     ...overrides,
   }
 }
@@ -268,6 +272,26 @@ describe('renderStats — readerVersion and ratesVersion', () => {
     const parsed = JSON.parse(json) as { readerVersion: string; ratesVersion: string }
     expect(parsed.readerVersion).toBe('9.9.9-test')
     expect(parsed.ratesVersion).toBe(RATES_VERSION)
+  })
+})
+
+describe('renderStats — scan-run fence (verify check 8)', () => {
+  it('json emits lastScanRunId and lastScanFinishedAt from the stats object', () => {
+    const stats = realisticStats({
+      lastScanRunId: 7,
+      lastScanFinishedAt: '2026-08-03T12:00:00.000Z',
+    })
+    const json = renderStats(stats, 'json', META)
+    const parsed = JSON.parse(json) as {
+      lastScanRunId: unknown
+      lastScanFinishedAt: unknown
+    }
+
+    // Non-null values present, not merely "the key exists" — a key present
+    // with `undefined` (dropped by JSON.stringify) would pass a `'key' in
+    // parsed` check while emitting nothing usable as a fence.
+    expect(parsed.lastScanRunId).toBe(7)
+    expect(parsed.lastScanFinishedAt).toBe('2026-08-03T12:00:00.000Z')
   })
 })
 

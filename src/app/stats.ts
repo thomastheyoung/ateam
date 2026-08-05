@@ -384,6 +384,13 @@ function renderJson(
   return canonicalJson({
     readerVersion,
     ratesVersion: RATES_VERSION,
+    // The verify check-8 fence — see `CorpusStats.lastScanRunId`'s doc
+    // comment (src/store/types.ts) for why this exists and why it tracks the
+    // latest FINISHED run rather than `MAX(id)`. Emitted here, unchanged,
+    // rather than recomputed, so this function stays a pure projection of
+    // whatever `computeCorpusStats` already decided.
+    lastScanRunId: stats.lastScanRunId,
+    lastScanFinishedAt: stats.lastScanFinishedAt,
     filesSeen: stats.filesSeen,
     filesParsed: stats.filesParsed,
     filesSeenToParsedRatio: stats.filesParsed === 0 ? null : stats.filesSeen / stats.filesParsed,
