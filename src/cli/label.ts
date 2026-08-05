@@ -1,28 +1,50 @@
 /**
- * `label <sample|review>` — routes to the `label` subcommands.
+ * `label <sample|review|machine-pass>` — routes to the `label` subcommands.
  *
  * Mirrors `src/cli/corpus.ts`'s shape: args parsed FIRST, with no store open,
  * so a malformed flag throws `UsageError` with nothing to close. Only once
  * parsing succeeds does `openStore` run, immediately wrapped in a
- * `try/finally`. This file stays thin by design — `src/app/sample.ts` and
- * `src/app/review.ts` are where every decision each subcommand makes actually
- * lives (see those modules' doc comments for why).
+ * `try/finally`. This file stays thin by design — `src/app/sample.ts`,
+ * `src/app/review.ts` and `src/app/machine-pass.ts` are where every decision
+ * each subcommand makes actually lives (see those modules' doc comments for
+ * why). `src/cli/**` is excluded from coverage, so anything with a decision in
+ * it would be untested by construction the moment it landed here.
  */
 import { EXIT_OK, EXIT_USAGE } from '../domain/errors.ts'
 import { createLogger, type Logger } from '../domain/logging.ts'
+import { readFileBytes } from '../corpus/fs.ts'
 import { openStore } from '../store/db.ts'
-import { parseCliFlags, parseReviewArgs, parseSampleArgs } from '../app/args.ts'
-import { UsageError, reviewUsage, sampleUsage } from '../app/usage.ts'
+import {
+  parseCliFlags,
+  parseMachinePassArgs,
+  parseReviewArgs,
+  parseSampleArgs,
+} from '../app/args.ts'
+import { UsageError, machinePassUsage, reviewUsage, sampleUsage } from '../app/usage.ts'
 import { runSampleDraw } from '../app/sample.ts'
 import { runReviewSession } from '../app/review.ts'
+import { runMachinePass } from '../app/machine-pass.ts'
+import { createClassifierFor } from '../llm/runner.ts'
+import { runCommand } from '../llm/subprocess.ts'
 import { writeArtifactFile } from './artifact.ts'
 import { createTtyReviewInput } from './review-tty.ts'
 
+/**
+ * Where the COMMITTED criterion-4 band lands. Not a flag, unlike `--out`:
+ * `docs/protocols/` is the one directory the privacy guard permits AND
+ * `label report` will later read this exact path back (ateam-cim.45), so an
+ * operator free to write it anywhere could satisfy "the band is on disk"
+ * while leaving nothing for the gate to load. `data/labels/machine-run.json`
+ * IS a flag because it is the uncommittable run artifact — the guard refuses
+ * any path with a `data` segment, so it cannot be misfiled into the repo.
+ */
+const BAND_OUT_PATH = 'docs/protocols/criterion-4-band.json'
+
 export async function runLabel(argv: readonly string[]): Promise<number> {
   const [subcommand, ...rest] = argv
-  if (subcommand !== 'sample' && subcommand !== 'review') {
+  if (subcommand !== 'sample' && subcommand !== 'review' && subcommand !== 'machine-pass') {
     throw new UsageError(
-      `usage: ateam label <sample|review> ...\n\n${sampleUsage()}\n\n${reviewUsage()}`,
+      `usage: ateam label <sample|review|machine-pass> ...\n\n${sampleUsage()}\n\n${reviewUsage()}\n\n${machinePassUsage()}`,
     )
   }
 
@@ -31,6 +53,10 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
 
   if (subcommand === 'review') {
     return runLabelReview(cleanArgv, dbPath, logger)
+  }
+
+  if (subcommand === 'machine-pass') {
+    return runLabelMachinePass(cleanArgv, dbPath, logger)
   }
 
   const options = parseSampleArgs(cleanArgv) // throws UsageError before any store opens
@@ -130,6 +156,118 @@ async function runLabelReview(
   } finally {
     process.removeListener('SIGINT', onSigint)
     input.close()
+    store.close()
+  }
+}
+
+/**
+ * `label machine-pass`'s branch. `runMachinePass` (`src/app/machine-pass.ts`)
+ * owns every decision; this function reads bytes, writes bytes, and prints.
+ *
+ * `--in` IS READ VERBATIM through `readFileBytes` (`src/corpus/fs.ts`) and
+ * handed on as text with no re-serialization. That is not incidental:
+ * `MachineRunProvenance.sampleSha256` hashes exactly these bytes, so any
+ * parse/re-emit round trip here would make the digest agree with our own
+ * serializer by construction and stop detecting the artifact drift it exists
+ * to catch — the "check that cannot fail" shape this codebase keeps a memory
+ * about.
+ *
+ * THE CLASSIFIER IS PASSED UN-NARROWED. `createCliClassifier` returns
+ * `Classifier & { runnerReport(): RunnerReport }`, and `MachinePassDeps`
+ * picks that method up structurally. Narrowing to a bare `Classifier` at this
+ * call site would still typecheck and still run — provenance would silently
+ * degrade to the honest-but-useless fallback (`modelCanonical: null`, zero
+ * cost) with nothing failing. Do not add a type annotation here.
+ */
+async function runLabelMachinePass(
+  argv: readonly string[],
+  dbPath: string,
+  logger: Logger,
+): Promise<number> {
+  const options = parseMachinePassArgs(argv) // throws UsageError before any I/O
+  const sampleBytes = readFileBytes(options.in).toString('utf8')
+
+  const classifier = await createClassifierFor(options.runner, { runCommand })
+
+  const store = openStore({ path: dbPath, logger })
+  try {
+    const result = await runMachinePass(
+      { classifier, labels: store.labels, logger },
+      {
+        sampleBytes,
+        sourcePath: options.in,
+        labelSetId: options.labelSetId,
+        runnerId: options.runner.id,
+        transport: options.runner.transport,
+        modelRequested: options.runner.model,
+        dryRun: options.dryRun,
+      },
+    )
+
+    switch (result.mode) {
+      case 'dry-run':
+        // Spawns nothing and prints no prompt text — the operator approves a
+        // COUNT and a COST, not a payload. `dryRunClassify` in the SDK client
+        // is deliberately NOT reached: it console.logs every prompt in full
+        // and makes a countTokens call per item, i.e. it transmits the very
+        // data it is asking permission to transmit (ateam-cim.44).
+        process.stdout.write(
+          [
+            `machine-pass DRY RUN — nothing sent, nothing written`,
+            `  source     ${result.sourcePath}`,
+            `  sha256     ${result.sampleSha256}`,
+            `  items      ${String(result.itemCount)}`,
+            `  model      ${result.model}`,
+            `  est. cost  ~$${result.estimatedCostUsd.toFixed(2)}`,
+            ``,
+            `Re-run without --dry-run to send.`,
+            ``,
+          ].join('\n'),
+        )
+        return EXIT_OK
+
+      case 'partial':
+        // No band exists on this arm, structurally — so there is nothing to
+        // commit and nothing to mis-commit. Write the run artifact anyway:
+        // it holds every classification that DID complete, which is what
+        // makes a re-run cheap instead of starting over.
+        writeArtifactFile(options.out, result.machineRunJson)
+        process.stdout.write(
+          `machine-pass INCOMPLETE: ${String(result.classifiedCount)} classified, ` +
+            `${String(result.failures.length)} failed. Wrote ${options.out}. ` +
+            `No band written — re-run to finish.\n`,
+        )
+        return EXIT_OK
+
+      case 'live':
+        // ORDER MATTERS, and it is the OPPOSITE trade from `label sample`'s
+        // above. There, the artifact is written before the store record so a
+        // failed write leaves nothing recorded. Here, the run artifact goes
+        // first so a failed write leaves NO COMMITTED BAND WITH NO PROVENANCE
+        // BEHIND IT: the band is the pre-commitment criterion 4 rests on
+        // (spec:441), and one whose machine-run.json never landed is a number
+        // nobody can audit. Both writes failing is recoverable; a band
+        // without its run is not.
+        writeArtifactFile(options.out, result.machineRunJson)
+        writeArtifactFile(BAND_OUT_PATH, result.bandJson)
+        process.stdout.write(
+          [
+            `machine-pass: classified ${String(result.classifiedCount)} item(s)` +
+              (result.failures.length > 0 ? `, ${String(result.failures.length)} failed` : '') +
+              `.`,
+            `  observed feedback rate  ${result.observedFeedbackRate.toFixed(4)}`,
+            `  band                    [${result.band.lower.toFixed(4)}, ${result.band.upper.toFixed(4)}]  (p=${result.band.p.toFixed(4)}, sigma=${result.band.sigma.toFixed(4)})`,
+            `  wrote                   ${options.out}  (NOT committable)`,
+            `  wrote                   ${BAND_OUT_PATH}  (COMMIT THIS BEFORE LABELING)`,
+            ``,
+            `Criterion 4 step 3: the band's commit must strictly PREDATE the first`,
+            `hand label. Commit ${BAND_OUT_PATH} now, before running label review.`,
+            ``,
+          ].join('\n'),
+        )
+        return EXIT_OK
+    }
+  } finally {
     store.close()
   }
 }
