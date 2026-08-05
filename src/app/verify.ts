@@ -83,7 +83,11 @@ interface CheckContext {
   /**
    * The independently-counted depth-1 FILE count — see `countDepth1Files`'s
    * doc comment. Only `schema-rejection-rate` (check 7) reads this; every
-   * other check reads `independent` or `stats` directly.
+   * other check reads `independent` or `stats` directly. Check 7 uses it as
+   * the independent half of a cross-check against production's
+   * `stats.filesParsedDepth1`, NOT (as it once did) to infer whether the store
+   * was `--full`-loaded — see that check's doc comment for why the inference
+   * was wrong in three directions.
    */
   readonly depth1FileCount: number
 }
@@ -494,62 +498,98 @@ function checkCacheReadRatio(ctx: CheckContext): CheckOutcome {
 const SCHEMA_REJECTION_RATE_BOUND = 0.001
 
 /**
- * numerator = `stats.anomalyCounts['schema-mismatch']`, denominator =
- * INDEPENDENT `jsonParsedLines`. Must be `< 0.001` (spec:347's "< 0.1%").
+ * numerator = `stats.anomalyCounts['schema-mismatch']`, denominator = either
+ * `independent.depth1JsonParsedLines` or `independent.jsonParsedLines`, chosen
+ * by `parsedNested` below. Must be `< 0.001` (spec:347's "< 0.1%").
  *
- * THE `--full` GUARD, AND WHY IT IS BEING REPLACED. The numerator's
- * population depends on how deep production parsed — a default scan evaluates
- * the schema against depth-1 files only, `--full` against every depth — while
- * `jsonParsedLines` is all-depth regardless. So the two sides silently cover
- * different populations depending on how the ORIGINAL scan was invoked, and
- * the piped stats JSON carried no signal to tell them apart.
+ * THE MODE SIGNAL. The numerator's population depends on how deep production
+ * parsed — a default scan evaluates the schema against depth-1 files only,
+ * `--full` against every depth — so the denominator has to cover whichever
+ * population the numerator actually does. `parsedNested = stats.filesParsed -
+ * stats.filesParsedDepth1` answers that: both sides are LIFETIME store counts
+ * (`files.parsed` is never reset — store/db.ts's `markFileParsed` says so
+ * deliberately), so their difference answers "has anything below depth 1 EVER
+ * been parsed into this store" across a MIXED-MODE run history.
  *
- * The signal used below infers `--full` from a SIDE EFFECT: `stats.filesParsed
- * > depth1FileCount`, where `depth1FileCount` is verify's own shallow walk
- * (see `countDepth1Files`). It is wrong in both directions, which is why
- * ateam-cim.32/.36 exist and why wave 2 replaces it:
+ * That is what the OLD guard (`stats.filesParsed > depth1FileCount`) could not
+ * do, and why `ateam-cim.32`/`.36` exist. It compared a lifetime store count
+ * to a current-disk walk, so it (a) ABSTAINED FOREVER after one `--full` scan
+ * — and spec:266 MANDATES `--full` for M0's report, so that was the common
+ * case; (b) fired on files merely DELETED from disk, for the same
+ * lifetime-vs-current reason; and (c) stayed SILENT when a default scan had
+ * nested files present, leaving an all-depth denominator under a depth-1
+ * numerator — a rate biased LOW, the direction that HIDES a real rejection
+ * problem (spec:347). Both sides of `parsedNested` are lifetime, so they move
+ * together and none of the three applies.
  *
- *   - It ABSTAINS FOREVER after one `--full` scan. `stats.filesParsed` is a
- *     LIFETIME count (`files.parsed` is never reset — store/db.ts's
- *     `markFileParsed` says so deliberately), so once a `--full` run has set
- *     the flag on nested files, every later default-mode scan still reports
- *     the inflated number. spec:266 MANDATES a `--full` scan for M0's report,
- *     so this is the common case, not the corner.
- *   - It fires on DELETED FILES too. `depth1FileCount` is a count of what is
- *     on disk NOW; deleting depth-1 files makes a lifetime `filesParsed`
- *     exceed it with no `--full` scan anywhere in the store's history.
- *   - It stays SILENT when a default scan has nested files present, leaving
- *     an all-depth denominator under a depth-1 numerator — a rate biased LOW,
- *     the direction that HIDES a real rejection problem (spec:347).
+ *   - `parsedNested === 0` — nothing below depth 1 has ever been parsed, so
+ *     the numerator is depth-1-scoped. Denominator =
+ *     `independent.depth1JsonParsedLines`, its depth-1-scoped sibling.
+ *   - `parsedNested > 0` — the numerator spans all depths. Denominator =
+ *     `independent.jsonParsedLines`, all-depth. This case ABSTAINED under the
+ *     old guard; it is now computable, which is the point of the replacement.
  *
- * The replacement asks a question the store can actually answer: not "which
- * mode was the last scan?" (a store's contents are the union of every run's
- * mode) but "has anything below depth 1 EVER been parsed into this store?" —
- * `stats.filesParsed - stats.filesParsedDepth1`, both lifetime counts, paired
- * with `independent.depth1JsonParsedLines` when that difference is zero. Both
- * fields exist as of this commit; the wiring is wave 2's.
+ * WHAT `parsedNested` DOES NOT SURVIVE, stated here rather than left for the
+ * cross-check to imply: a `--source` change into the same store. Depth is a
+ * pure function of path only for a FIXED root, and `upsertFile` rewrites
+ * `files.depth` while leaving `parsed` sticky, so re-inventorying the same
+ * paths under a different root moves rows out of `filesParsedDepth1` without
+ * touching `filesParsed` — `parsedNested` flips 0 -> N with no `--full` scan
+ * anywhere in the history. `CorpusStats.filesParsedDepth1` states the same
+ * precondition in the same words; do not weaken either to "regardless of run
+ * history".
  *
- * Until then this check keeps the old guard and its `indeterminate` verdict:
- * "cannot check" is still the honest answer when the denominator's population
- * cannot be vouched for, and a wrong number dressed as a right one would be
- * worse than an abstention.
+ * THE CROSS-CHECK, AND WHY IT RUNS BEFORE THE BRANCH. `depth1FileCount`
+ * (`countDepth1Files`, verify's own shallow filesystem walk) is NOT deleted:
+ * it and `stats.filesParsedDepth1` are two computations of one quantity, one
+ * from PRODUCTION's store and one from VERIFY's own walk, sharing no code —
+ * which is the whole reason this module exists (spec:337,
+ * `verify-independent.ts`'s module doc). They should agree within check 1a's
+ * ±1% race tolerance (`checkFindAgreementFiles` above).
+ *
+ * It runs UNCONDITIONALLY, above the branch, and the ordering is the point.
+ * Guarding only the `parsedNested === 0` arm would put the check where it is
+ * nearly tautological and omit it from the arm where the failure actually
+ * lands: a `--source` change MOVES a store from the first arm to the second
+ * (see above), so scoping the cross-check to the first arm lets the corruption
+ * it exists to catch escape it by construction. The real corpus makes that
+ * concrete — roughly three quarters of files sit below depth 1, and spec:266
+ * mandates `--full` for M0's report, so M0's evidence runs exclusively through
+ * `parsedNested > 0`. A guard that cannot fire in the only configuration that
+ * produces evidence is not a guard.
+ *
+ * Disagreement is reported as `indeterminate`, never by silently picking a
+ * side: trusting production's self-report over the independent walk would be a
+ * strict REDUCTION in this harness's independence. Two causes are named in the
+ * message because they warrant different responses — a different `--source`
+ * (`ateam-cim.27`) makes the populations incomparable, while a `--since`-
+ * limited scan legitimately leaves depth-1 files inventoried but unparsed
+ * (`corpus/normalize.ts`'s `shouldParse` gates parsing at every depth), which
+ * is not corruption but still leaves a denominator this check cannot vouch for.
  */
 function checkSchemaRejectionRate(ctx: CheckContext): CheckOutcome {
-  if (ctx.stats.filesParsed > ctx.depth1FileCount) {
+  const depth1Reference = ctx.stats.filesParsedDepth1
+  const depth1Observed = ctx.depth1FileCount
+  const depth1Diff = Math.abs(depth1Observed - depth1Reference)
+  if (depth1Diff > depth1Reference * 0.01) {
     return indeterminate(
-      `stats.filesParsed (${String(ctx.stats.filesParsed)}) exceeds the independently-counted depth-1 file count ` +
-        `(${String(ctx.depth1FileCount)}) — the store was likely loaded with --full, so production's schema-mismatch ` +
-        `count spans depths verify's depth-1-scoped denominator does not cover`,
-      "a depth-1-scoped jsonParsedLines denominator comparable to the numerator's population",
+      `production's depth-1 parsed-file count (${String(depth1Reference)}) and verify's independent depth-1 file ` +
+        `count (${String(depth1Observed)}) disagree by ${String(depth1Diff)}, outside the ±1% race tolerance — so ` +
+        `the schema-mismatch numerator's population cannot be matched to a denominator. Either the store was loaded ` +
+        `from a different --source between scans (ateam-cim.27), or a --since-limited scan left depth-1 files ` +
+        `inventoried but unparsed`,
+      'agreement between stats.filesParsedDepth1 and the independent depth-1 file count',
     )
   }
 
+  const parsedNested = ctx.stats.filesParsed - ctx.stats.filesParsedDepth1
   const numerator = ctx.stats.anomalyCounts['schema-mismatch']
-  const denominator = ctx.independent.jsonParsedLines
+  const denominator =
+    parsedNested === 0 ? ctx.independent.depth1JsonParsedLines : ctx.independent.jsonParsedLines
   if (denominator === 0) {
     return indeterminate(
-      'the independent pass parsed zero JSON lines; a rejection rate has no denominator',
-      'jsonParsedLines',
+      'the independent pass parsed zero JSON lines in the relevant population; a rejection rate has no denominator',
+      parsedNested === 0 ? 'depth1JsonParsedLines' : 'jsonParsedLines',
     )
   }
 
@@ -660,7 +700,14 @@ function checkDoubleScanIdentity(ctx: CheckContext): CheckOutcome {
     status: 'fail',
     measurement,
     diagnosis: `row counts disagree between two scan runs of an unchanged corpus: ${detail}`,
-    likelyCause: 'broken idempotency (spec:348)',
+    // Two causes, because the fence cannot separate them and a diagnosis that
+    // named only the first would send someone hunting a store bug that is not
+    // there (`ateam-cim.27`). An operator who scans one root, then a different
+    // `--source` into the same DB, gets an ADVANCED fence and CHANGED row
+    // counts — identical symptoms to broken idempotency, different cause and
+    // different fix.
+    likelyCause:
+      'broken idempotency (spec:348), or you scanned a different --source between the two snapshots (ateam-cim.27)',
   }
 }
 
@@ -728,17 +775,31 @@ function countDepth1Files(deps: Pick<VerifyDeps, 'listDir'>, root: string): numb
 // ---------------------------------------------------------------------------
 
 /**
- * Populates `VerifyReport.invalidity` from the four preconditions named in
+ * Populates `VerifyReport.invalidity` from the preconditions named in
  * `RunInvalidityReason`'s doc comment. Order in the returned array follows
  * `RunInvalidityReason`'s own declaration order — arbitrary, but stable, so
  * two runs over the same inputs produce byte-identical `invalidity` arrays
  * (this module's contribution to the "no clock" byte-comparability property
- * `VerifyDeps`'s doc comment describes).
+ * `VerifyDeps`'s doc comment describes). Emission order, fixed:
+ *
+ *   1. `snapshots-not-distinct-runs`
+ *   2. `stats-from-scan-trailing-render` — snapshot A
+ *   3. `stats-from-scan-trailing-render` — snapshot B
+ *   4. `corpus-mutated-during-run`
+ *   5. `empty-corpus`
+ *
+ * Steps 2 and 3 share a `reason`, so their relative order is what keeps the
+ * array byte-stable when BOTH snapshots came from a trailing render; A before
+ * B, and each `detail` names which snapshot it is about.
  *
  * Reader-version mismatch is handled entirely by the caller (`runVerify`
  * returns early on it, before this function is even reached, because it also
  * means NO check can run at all) — this function only ever sees an already-
- * admitted primary snapshot, so it does not re-check that condition.
+ * admitted primary snapshot, so it does not re-check that condition. Note that
+ * a snapshot B failing admission for ANY reason (including a version mismatch)
+ * arrives here as `undefined`, and `double-scan-identity` already reports that
+ * distinction per-check — so the B clause below is about a snapshot that was
+ * ADMITTED and is nonetheless the wrong artifact.
  */
 function computeInvalidity(
   stats: AdmittedStats,
@@ -764,8 +825,24 @@ function computeInvalidity(
     invalidity.push({
       reason: 'stats-from-scan-trailing-render',
       detail:
-        "anomalyMeasured['unexpected-depth'] is true, meaning this snapshot came from a scan's trailing " +
-        'summary render rather than a standalone `corpus stats` invocation',
+        "snapshot A: anomalyMeasured['unexpected-depth'] is true, meaning this snapshot came from a scan's " +
+        'trailing summary render rather than a standalone `corpus stats` invocation',
+    })
+  }
+
+  // Snapshot B gets snapshot A's provenance policy, which it did not have
+  // before (`ateam-cim.31`). A B produced by a scan's trailing render admits
+  // cleanly — admission checks versions, not `anomalyMeasured` — so without
+  // this clause `invalidity` came back empty and check 8 could report a green
+  // double-scan identity over exactly the artifact the reason exists to
+  // reject. Check 8's whole job is comparing two snapshots; B earns the same
+  // policing A gets.
+  if (statsB?.anomalyMeasured['unexpected-depth'] === true) {
+    invalidity.push({
+      reason: 'stats-from-scan-trailing-render',
+      detail:
+        "snapshot B: anomalyMeasured['unexpected-depth'] is true, meaning this snapshot came from a scan's " +
+        'trailing summary render rather than a standalone `corpus stats` invocation',
     })
   }
 
@@ -777,6 +854,24 @@ function computeInvalidity(
     invalidity.push({
       reason: 'corpus-mutated-during-run',
       detail: `${String(independent.mutatedFiles.length)} file(s) changed size or mtime during the independent pass: ${sample}${independent.mutatedFiles.length > 5 ? ', ...' : ''}`,
+    })
+  }
+
+  // KEYED OFF THE INDEPENDENT WALK, NEVER `stats.filesSeen`, and the
+  // difference is the whole design. Six checks report `pass` on an empty
+  // corpus because every `0 === 0` is a legitimate exact match — the
+  // arithmetic is right and the PROVENANCE is what is wrong, so this belongs
+  // at run level with the other input properties rather than as six per-check
+  // abstentions. But a stats snapshot merely CLAIMING zero against a real
+  // corpus is a different thing: that must FAIL check 1a as the miscount it
+  // is, not invalidate a run that read 2,759 files. Only verify's own walk
+  // finding nothing means nothing was read.
+  if (independent.filesSeen === 0) {
+    invalidity.push({
+      reason: 'empty-corpus',
+      detail:
+        "the independent walk saw zero '*.jsonl' files under the corpus root — six checks would otherwise " +
+        'report a vacuous pass (0 === 0) over a run that read no data',
     })
   }
 

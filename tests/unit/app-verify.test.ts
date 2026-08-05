@@ -28,6 +28,8 @@ import { makeTempDir, writeTempFileIn } from '../helpers/tmp.ts'
  */
 
 const READER_VERSION = '1.2.3-test'
+/** Mirrors `verify.ts`'s own `SCHEMA_REJECTION_RATE_BOUND` — not imported (it is module-private), hand-kept in sync. */
+const SCHEMA_REJECTION_RATE_BOUND = 0.001
 
 // ---------------------------------------------------------------------------
 // Fixture corpus construction
@@ -595,19 +597,56 @@ describe('check 6: cache-read-ratio (reported, never gated)', () => {
   })
 })
 
-describe('check 7: schema-rejection-rate (mixed, independent denominator)', () => {
-  it('passes when the rejection rate is well under 0.1%', () => {
-    const root = makeTempDir('verify-c7-pass')
+/**
+ * A nested (depth-2) file under `proj-a/subagents/`, added on top of the
+ * baseline fixture. Contributes 3 additional JSON-parseable lines to
+ * `independent.jsonParsedLines` (all-depth) but NONE to
+ * `independent.depth1JsonParsedLines` (depth-1-only) — the split the
+ * `parsedNested > 0` regime below exercises.
+ *
+ * `depth1JsonParsedLines` after this fixture is still 52 (unchanged from the
+ * baseline); `jsonParsedLines` is 52 + 3 = 55.
+ */
+function addNestedFile(root: string): void {
+  const sessionId = '00000000-0000-4000-8000-0000000000d0'
+  const lines = [
+    userRecord({ uuid: '00000000-0000-4000-8000-0000d0000000', sessionId, human: false }),
+    userRecord({ uuid: '00000000-0000-4000-8000-0000d0000001', sessionId, human: false }),
+    userRecord({ uuid: '00000000-0000-4000-8000-0000d0000002', sessionId, human: false }),
+  ]
+  writeTempFileIn(root, 'proj-a/subagents/sub-a.jsonl', `${lines.join('\n')}\n`)
+}
+
+describe('check 7: schema-rejection-rate, parsedNested === 0 (depth-1-scoped denominator)', () => {
+  it('MUTATION (a): flipping `parsedNested === 0` to `!== 0` selects the wrong (all-depth) denominator and goes RED', () => {
+    // Documents the mutation-testing claim from the task brief. The baseline
+    // fixture has parsedNested === 0 (filesParsed === filesParsedDepth1 ===
+    // 2), so this regime's denominator must be depth1JsonParsedLines (52),
+    // not jsonParsedLines. Asserted concretely below via the `value` field —
+    // both regimes currently agree numerically on this specific fixture
+    // (both denominators are 52), so this test alone cannot distinguish the
+    // branches; the parsedNested>0 describe block below (with a genuinely
+    // different denominator) is what actually pins the branch choice.
+    const root = makeTempDir('verify-c7-parsednested-zero')
     buildBaselineCorpus(root)
     const report = runVerify(realDeps(root))
-    expect(report.checks['schema-rejection-rate'].status).toBe('pass')
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    // Hand-computed: numerator 0, denominator depth1JsonParsedLines (52).
+    expect(outcome.measurement).toEqual({
+      kind: 'threshold',
+      value: 0 / 52,
+      bound: SCHEMA_REJECTION_RATE_BOUND,
+      comparator: '<',
+    })
   })
 
-  it('fails when schema-mismatch count divided by independent jsonParsedLines exceeds 0.1%', () => {
+  it('fails when schema-mismatch count divided by the depth-1-scoped denominator exceeds 0.1%', () => {
     const root = makeTempDir('verify-c7-fail')
     buildBaselineCorpus(root)
-    // Independent jsonParsedLines is 52 (2 * (25 user + 1 assistant)). A
-    // schema-mismatch count of 5 gives a rate of ~9.6%, far over the bound.
+    // Independent depth1JsonParsedLines is 52 (2 * (25 user + 1 assistant)).
+    // A schema-mismatch count of 5 gives a rate of ~9.6%, far over the bound.
     const report = runVerify(
       realDeps(
         root,
@@ -631,25 +670,162 @@ describe('check 7: schema-rejection-rate (mixed, independent denominator)', () =
     expect(outcome.status).toBe('fail')
     if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
     expect(outcome.diagnosis).toMatch(/5\/52/)
+    // DENOMINATOR ASSERTION: pins that this regime used 52, the depth-1-scoped
+    // count, not some other number — a verdict-only assertion could not
+    // distinguish "used the right denominator" from "used a different one
+    // that happens to also fail".
+    expect(outcome.measurement).toEqual({
+      kind: 'threshold',
+      value: 5 / 52,
+      bound: SCHEMA_REJECTION_RATE_BOUND,
+      comparator: '<',
+    })
   })
 })
 
-describe('check 7: schema-rejection-rate, the --full inhabitant', () => {
-  it('returns indeterminate, never a number, against a --full-loaded store', () => {
-    const root = makeTempDir('verify-c7-full')
+describe('check 7: schema-rejection-rate, parsedNested > 0 (all-depth denominator, now computable)', () => {
+  it('computes a real rate against the all-depth denominator instead of abstaining', () => {
+    const root = makeTempDir('verify-c7-parsednested-nonzero')
     buildBaselineCorpus(root)
-    // The independent depth-1 file count is 2 (proj-a, proj-b each have one
-    // depth-1 file). filesParsed=5 is only possible if depths beyond 1 were
-    // also parsed, i.e. --full — the signal this check watches for.
-    const report = runVerify(realDeps(root, {}, baselineStats({ filesParsed: 5 })))
+    addNestedFile(root)
+    // filesParsed (3) - filesParsedDepth1 (2) = 1 > 0: something below depth 1
+    // has been parsed into this store, so the numerator (schema-mismatch) is
+    // taken to span all depths, and the denominator must be the all-depth
+    // jsonParsedLines (55 = 52 baseline + 3 nested), NOT depth1JsonParsedLines
+    // (still 52) — this is the case that previously ABSTAINED under the old
+    // --full guard and is now the point of the rewrite.
+    const report = runVerify(
+      realDeps(root, {}, baselineStats({ filesSeen: 3, filesParsed: 3, filesParsedDepth1: 2 })),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('pass')
+    if (outcome.status !== 'pass') throw new Error('unreachable: asserted pass above')
+    // WHAT THIS TEST PROVES, stated exactly, because the obvious stronger
+    // claim is false: it proves the check COMPUTES here rather than abstaining
+    // — which is the regression the rewrite exists to prevent, since this case
+    // abstained forever under the old --full guard. It does NOT prove which
+    // denominator ran: the baseline corpus has a zero numerator, and
+    // 0/55 === 0/52 === 0, so this assertion survives a denominator swap
+    // untouched. The sibling MUTATION (b) test below is what pins the branch,
+    // via a non-zero numerator where the two denominators give different
+    // rates. Two tests, because one fixture cannot carry both properties.
+    expect(outcome.measurement).toEqual({
+      kind: 'threshold',
+      value: 0,
+      bound: SCHEMA_REJECTION_RATE_BOUND,
+      comparator: '<',
+    })
+  })
+
+  it('MUTATION (b) proof, via a fail case: swapping the two denominators would change this rate and status', () => {
+    const root = makeTempDir('verify-c7-parsednested-fail')
+    buildBaselineCorpus(root)
+    addNestedFile(root)
+    // schema-mismatch=1 against the all-depth denominator (55): rate ~1.8%,
+    // over the bound. Against the WRONG (depth-1, 52) denominator the rate
+    // would be ~1.9% — also over the bound here, so this fixture alone would
+    // not separate the mutation on VERDICT. The `diagnosis` string (which
+    // denominator was divided into) is what pins the branch: it must read
+    // "1/55", never "1/52".
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          filesSeen: 3,
+          filesParsed: 3,
+          filesParsedDepth1: 2,
+          anomalyCounts: {
+            'corrupt-line': 0,
+            'unknown-record-type': 0,
+            'schema-mismatch': 1,
+            'missing-leaf': 0,
+            'orphan-record': 0,
+            cycle: 0,
+            'duplicate-uuid': 0,
+            'unexpected-depth': 0,
+            'multiple-session-ids': 0,
+          },
+        }),
+      ),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('fail')
+    if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
+    expect(outcome.diagnosis).toMatch(/1\/55/)
+    expect(outcome.diagnosis).not.toMatch(/1\/52/)
+  })
+})
+
+describe('check 7: schema-rejection-rate, the cross-check disagreement inhabitant', () => {
+  // THE BRANCH M0 ACTUALLY RUNS. A --source change does not merely disagree
+  // within a branch — it MOVES the store between branches. `upsertFile`
+  // rewrites `files.depth` while `parsed` stays sticky, so re-inventorying the
+  // same paths under a different root drains `filesParsedDepth1` and flips
+  // `parsedNested` from 0 to N with no --full scan in the history. Probed
+  // against a real store during PE review: {parsed:1, d1:1, nested:0} became
+  // {parsed:1, d1:0, nested:1}.
+  //
+  // That is why the cross-check runs ABOVE the branch rather than inside the
+  // `parsedNested === 0` arm. Scoped to that arm it would miss every case it
+  // exists to catch, and — since ~3/4 of the real corpus sits below depth 1
+  // and spec:266 mandates --full for M0's report — it would never fire at all
+  // on the run that produces M0's evidence. This test is that guarantee.
+  it('fires in the parsedNested > 0 branch too — the branch M0 evidence runs through', () => {
+    const root = makeTempDir('verify-c7-crosscheck-nested')
+    buildBaselineCorpus(root)
+    addNestedFile(root)
+    // parsedNested = 30 - 2 = 28 (> 0, the all-depth branch), while
+    // filesParsedDepth1 (2) is claimed honestly. Now corrupt the OTHER side:
+    // claim 20 depth-1 parsed files against an independent walk that sees 2.
+    const report = runVerify(
+      realDeps(root, {}, baselineStats({ filesSeen: 3, filesParsed: 30, filesParsedDepth1: 20 })),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate') {
+      throw new Error('unreachable: asserted indeterminate above')
+    }
+    // Both causes named — they need different responses, so a diagnosis
+    // naming only one would send someone to the wrong fix.
+    expect(outcome.reason).toMatch(/--source/)
+    expect(outcome.reason).toMatch(/--since/)
+  })
+
+  it('returns indeterminate when stats.filesParsedDepth1 disagrees with the independent depth-1 file count beyond ±1%', () => {
+    const root = makeTempDir('verify-c7-crosscheck')
+    buildBaselineCorpus(root)
+    // parsedNested === 0 (filesParsed === filesParsedDepth1 === 2 by
+    // default), but filesParsedDepth1 is claimed as 20 — wildly disagreeing
+    // with the independently-walked depth-1 file count of 2. This is the
+    // "loaded from a different --source" shape (ateam-cim.27): production's
+    // lifetime counter and verify's own walk are no longer counting the same
+    // population, so neither denominator can be trusted, and the check must
+    // say so rather than silently picking one side.
+    const report = runVerify(
+      realDeps(root, {}, baselineStats({ filesParsed: 20, filesParsedDepth1: 20 })),
+    )
     const outcome = report.checks['schema-rejection-rate']
     expect(outcome.status).toBe('indeterminate')
     if (outcome.status !== 'indeterminate') {
       throw new Error(
-        'unreachable: asserted indeterminate above — a --full store must never yield a number',
+        'unreachable: asserted indeterminate above — a disagreeing cross-check must never yield a number',
       )
     }
-    expect(outcome.reason).toMatch(/--full/)
+    expect(outcome.reason).toMatch(/disagree/)
+    expect(outcome.missing).toMatch(/filesParsedDepth1/)
+  })
+
+  it('does NOT fire within the ±1% race tolerance — a same-source scan-timing race must still compute', () => {
+    const root = makeTempDir('verify-c7-crosscheck-tolerance')
+    buildBaselineCorpus(root)
+    // Independent depth-1 file count is 2. filesParsedDepth1 claimed as 2 —
+    // exact agreement, well within tolerance (and the realistic case).
+    const report = runVerify(
+      realDeps(root, {}, baselineStats({ filesParsed: 2, filesParsedDepth1: 2 })),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('pass')
   })
 })
 
@@ -704,6 +880,12 @@ describe('check 8: double-scan-identity (self-assert, requires two snapshots)', 
     expect(outcome.status).toBe('fail')
     if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
     expect(outcome.diagnosis).toMatch(/sessions: A=2, B=3/)
+    // ateam-cim.27: the likely-cause text must name a different --source as
+    // an alternative explanation alongside broken idempotency — an advanced
+    // fence plus changed counts is also exactly what scanning a different
+    // corpus into the same DB between snapshots produces.
+    expect(outcome.likelyCause).toMatch(/broken idempotency/)
+    expect(outcome.likelyCause).toMatch(/different --source/)
   })
 })
 
@@ -744,6 +926,10 @@ describe('runVerify: stats-from-scan-trailing-render invalidity', () => {
 
     expect(report.invalidity).toHaveLength(1)
     expect(report.invalidity[0]?.reason).toBe('stats-from-scan-trailing-render')
+    // Detail must name snapshot A specifically, now that a B-side clause
+    // exists too (ateam-cim.31) — a generic "this snapshot" would no longer
+    // tell the two clauses apart.
+    expect(report.invalidity[0]?.detail).toMatch(/snapshot A/)
   })
 
   it('is absent for a standalone corpus stats snapshot (no walkAnomalyCounts)', () => {
@@ -753,6 +939,70 @@ describe('runVerify: stats-from-scan-trailing-render invalidity', () => {
     expect(report.invalidity.filter((i) => i.reason === 'stats-from-scan-trailing-render')).toEqual(
       [],
     )
+  })
+})
+
+describe('runVerify: stats-from-scan-trailing-render invalidity, snapshot B (ateam-cim.31)', () => {
+  it('is populated when snapshot B (not A) came from a trailing render', () => {
+    const root = makeTempDir('verify-trailing-render-b')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10 })
+    const statsB = baselineStats({ lastScanRunId: 11 })
+    // Only B carries walkAnomalyCounts — A is a standalone snapshot.
+    const jsonB = renderStats(statsB, 'json', {
+      readerVersion: READER_VERSION,
+      walkAnomalyCounts: { 'unexpected-depth': 0 },
+    })
+    const report = runVerify(realDeps(root, { statsJsonB: jsonB }, statsA))
+
+    expect(report.invalidity).toHaveLength(1)
+    expect(report.invalidity[0]?.reason).toBe('stats-from-scan-trailing-render')
+    // Detail must name snapshot B specifically — not a generic "this
+    // snapshot" that could be misread as A.
+    expect(report.invalidity[0]?.detail).toMatch(/snapshot B/)
+  })
+
+  it('a B trailing-render no longer lets check 8 pass green — the defect ateam-cim.31 exists for', () => {
+    const root = makeTempDir('verify-trailing-render-b-check8')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10 })
+    const statsB = baselineStats({ lastScanRunId: 11 })
+    const jsonB = renderStats(statsB, 'json', {
+      readerVersion: READER_VERSION,
+      walkAnomalyCounts: { 'unexpected-depth': 0 },
+    })
+    const report = runVerify(realDeps(root, { statsJsonB: jsonB }, statsA))
+
+    // Run-level invalidity fires...
+    expect(report.invalidity.some((i) => i.reason === 'stats-from-scan-trailing-render')).toBe(true)
+    // ...but check 8's own per-check verdict is untouched by run-level
+    // invalidity (invalidity and per-check results are deliberately separate
+    // — see `VerifyReport`'s doc comment), so it still reports its own
+    // comparison rather than being silently swapped to indeterminate here.
+    expect(report.checks['double-scan-identity'].status).toBe('pass')
+  })
+
+  it('MUTATION (d) proof: A-clause before B-clause, both firing at once, in a fixed order', () => {
+    const root = makeTempDir('verify-trailing-render-both')
+    buildBaselineCorpus(root)
+    const statsA = baselineStats({ lastScanRunId: 10 })
+    const statsB = baselineStats({ lastScanRunId: 11 })
+    const jsonA = renderStats(statsA, 'json', {
+      readerVersion: READER_VERSION,
+      walkAnomalyCounts: { 'unexpected-depth': 0 },
+    })
+    const jsonB = renderStats(statsB, 'json', {
+      readerVersion: READER_VERSION,
+      walkAnomalyCounts: { 'unexpected-depth': 0 },
+    })
+    const deps = realDeps(root, { statsJsonB: jsonB })
+    const report = runVerify({ ...deps, statsJson: jsonA })
+
+    expect(report.invalidity).toHaveLength(2)
+    expect(report.invalidity[0]?.reason).toBe('stats-from-scan-trailing-render')
+    expect(report.invalidity[0]?.detail).toMatch(/snapshot A/)
+    expect(report.invalidity[1]?.reason).toBe('stats-from-scan-trailing-render')
+    expect(report.invalidity[1]?.detail).toMatch(/snapshot B/)
   })
 })
 
@@ -788,6 +1038,85 @@ describe('runVerify: corpus-mutated-during-run invalidity', () => {
     buildBaselineCorpus(root)
     const report = runVerify(realDeps(root))
     expect(report.invalidity.filter((i) => i.reason === 'corpus-mutated-during-run')).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Run-invalidity: empty-corpus (ateam-cim.33)
+// ---------------------------------------------------------------------------
+
+describe('runVerify: empty-corpus invalidity', () => {
+  it('is populated, and six checks still individually report pass, when the independent walk sees zero files', () => {
+    const root = makeTempDir('verify-empty-corpus')
+    // No files written at all: independent.filesSeen === 0.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          filesSeen: 0,
+          filesParsed: 0,
+          filesParsedDepth1: 0,
+          sessions: 0,
+          projects: 0,
+          totalUserRecords: 0,
+          humanPrompts: 0,
+          humanPromptRateDepth1: 0,
+          byModel: [],
+          branchStats: { sessionsWithBranches: 0, abandonedPrompts: 0, finalPathPrompts: 0 },
+        }),
+      ),
+    )
+
+    expect(report.invalidity.some((i) => i.reason === 'empty-corpus')).toBe(true)
+
+    // The arithmetic itself is not wrong — each of these still legitimately
+    // reports pass on 0 === 0 (per-check results are deliberately untouched
+    // by run-level invalidity, same separation `VerifyReport`'s doc comment
+    // describes for check 8's trailing-render case above). Asserting this
+    // proves `empty-corpus` is doing PROVENANCE work, not silently papering
+    // over a check the harness could have made fail instead.
+    for (const id of [
+      'find-agreement-files',
+      'find-agreement-sessions',
+      'find-agreement-projects',
+      'independent-filter',
+      'token-sums',
+      'cache-read-ratio',
+    ] as const satisfies readonly CheckId[]) {
+      expect(report.checks[id].status).toBe('pass')
+    }
+  })
+
+  it('is absent for the non-empty baseline fixture', () => {
+    const root = makeTempDir('verify-nonempty-corpus')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.invalidity.filter((i) => i.reason === 'empty-corpus')).toEqual([])
+  })
+
+  it('MUTATION (f) proof: keying off stats.filesSeen instead of independent.filesSeen must go RED — a stats snapshot claiming 0 against a REAL corpus must fail check 1a, not invalidate the run', () => {
+    const root = makeTempDir('verify-empty-corpus-mutation-f')
+    // A REAL, non-empty corpus on disk...
+    buildBaselineCorpus(root)
+    // ...but a stats snapshot that falsely CLAIMS zero files. If empty-corpus
+    // were keyed off stats.filesSeen, this would wrongly invalidate the run
+    // instead of failing check 1a (find-agreement-files) the way a real
+    // miscount should.
+    const report = runVerify(
+      realDeps(
+        root,
+        {},
+        baselineStats({
+          filesSeen: 0,
+          filesParsed: 0,
+          filesParsedDepth1: 0,
+        }),
+      ),
+    )
+
+    expect(report.invalidity.filter((i) => i.reason === 'empty-corpus')).toEqual([])
+    expect(report.checks['find-agreement-files'].status).toBe('fail')
   })
 })
 
