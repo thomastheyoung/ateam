@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { renderVerify } from '../../src/app/verify-render.ts'
-import type { CheckId, CheckOutcome, VerifyReport } from '../../src/app/verify-types.ts'
+import {
+  CHECK_SPECS,
+  type CheckId,
+  type CheckOutcome,
+  type VerifyReport,
+} from '../../src/app/verify-types.ts'
 
 /**
  * Hand-built `VerifyReport` literals only. NO database, NO filesystem —
@@ -614,12 +619,21 @@ describe('renderVerify — run invalidity (requirement 2 ruling: text suppresses
     expect('summary' in parsed).toBe(true)
     expect(parsed.summary).toBeNull()
 
-    // checks/checkKinds are NOT suppressed by the same invalidity — the
-    // split this task's whole point is to draw.
+    // `checks` is NOT suppressed by the same invalidity — the split this
+    // task's whole point is to draw. THIS is the real assertion: it compares
+    // against the report's own outcomes, so suppressing or emptying `checks`
+    // fails it.
     expect(Object.keys(parsed.checks).sort()).toEqual(
       (Object.keys(ALL_PASS_CHECKS) as CheckId[]).sort(),
     )
-    expect(Object.keys(parsed.checkKinds).length).toBe(10)
+    // `checkKinds` gets a weaker assertion ON PURPOSE, and the reason is worth
+    // stating so nobody "strengthens" it into a claim it cannot support:
+    // renderJson builds it from the module-level CHECK_SPECS constant, never
+    // from the report, so no invalidity-dependent path can suppress it. A
+    // length check here measures a compile-time constant and would stay green
+    // under any suppression mutation. It is kept as a shape check on the
+    // payload's key set, not as evidence about suppression.
+    expect(Object.keys(parsed.checkKinds).length).toBe(CHECK_SPECS.length)
   })
 
   it('JSON emits a populated summary object on a valid run, without a null in sight', () => {

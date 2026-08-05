@@ -583,6 +583,26 @@ function checkSchemaRejectionRate(ctx: CheckContext): CheckOutcome {
   }
 
   const parsedNested = ctx.stats.filesParsed - ctx.stats.filesParsedDepth1
+  // AN IMPOSSIBLE STATE THE TYPE SYSTEM PERMITS. From a real store
+  // `filesParsedDepth1` is a strict SQL subset of `filesParsed` (`parsed = 1
+  // AND depth = 1` vs `parsed = 1`), so this difference is non-negative by
+  // construction. But this module never reads the store — it reads a piped
+  // JSON payload, and `StatsBody` validates the two fields INDEPENDENTLY as
+  // non-negative ints with nothing relating them, so a hand-forged or
+  // corrupted snapshot can carry a depth-1 count exceeding its own total.
+  // Without this guard such a payload falls silently into the `> 0`
+  // else-branch and gets graded against the all-depth denominator. Abstaining
+  // is the same posture the rest of this check takes: a number whose
+  // population cannot be vouched for is worse than no number.
+  if (parsedNested < 0) {
+    return indeterminate(
+      `the snapshot is internally incoherent: filesParsedDepth1 (${String(ctx.stats.filesParsedDepth1)}) exceeds ` +
+        `filesParsed (${String(ctx.stats.filesParsed)}), which no real store can produce — the depth-1 count is a ` +
+        `subset of the total. No denominator can be chosen from a payload that contradicts itself`,
+      'a coherent snapshot where filesParsedDepth1 <= filesParsed',
+    )
+  }
+
   const numerator = ctx.stats.anomalyCounts['schema-mismatch']
   const denominator =
     parsedNested === 0 ? ctx.independent.depth1JsonParsedLines : ctx.independent.jsonParsedLines

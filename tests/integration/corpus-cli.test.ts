@@ -1,4 +1,5 @@
 import { PassThrough, Readable } from 'node:stream'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { DEFAULT_CONCURRENCY } from '../../src/domain/index.ts'
@@ -19,7 +20,7 @@ import {
   withUnreadableDir,
   writeTempFileIn,
 } from '../helpers/tmp.ts'
-import { listDir } from '../../src/corpus/fs.ts'
+import { listDir, readFileBytes } from '../../src/corpus/fs.ts'
 import type { ScanOptions } from '../../src/domain/corpus.ts'
 import { runCorpus } from '../../src/cli/corpus.ts'
 import {
@@ -1008,4 +1009,677 @@ describe('corpus verify: error identity survives the I/O translation', () => {
       if (original !== undefined) Object.defineProperty(process, 'stdin', original)
     }
   })
+})
+
+// -----------------------------------------------------------------------------
+// corpus verify: check 7's two denominators, proved through real scans (S5)
+// -----------------------------------------------------------------------------
+
+/**
+ * `verify.ts`'s `checkSchemaRejectionRate` picks its denominator from
+ * `parsedNested = stats.filesParsed - stats.filesParsedDepth1`: zero routes to
+ * `independent.depth1JsonParsedLines`, non-zero to `independent.jsonParsedLines`
+ * (see that function's own doc comment for the full argument). Everything
+ * below drives that branch through `runCorpus(['verify', ...])` against a
+ * store built by a REAL `runScan`, never a hand-built `CorpusStats` literal —
+ * so a wrong assumption about how `parseSubagents`, `markFileParsed`'s sticky
+ * column, and `filesParsedDepth1`'s SQL actually compose would surface here
+ * even though every one of those pieces already has unit coverage in
+ * isolation.
+ *
+ * A deliberately malformed line (a `user` record with an invalid
+ * `message.role`) forces a real `schema-mismatch` anomaly, so the numerator is
+ * non-zero. That is not incidental: with a zero numerator, `0/depth1JsonParsedLines`
+ * and `0/jsonParsedLines` are BOTH `0`, and the rendered rate cannot
+ * distinguish which denominator actually ran — a test asserting only "PASS"
+ * against a zero-numerator fixture would pass under MUTATION 8 below just as
+ * readily as it would with the ternary intact. Forcing the numerator to 1
+ * makes the two branches' rates literally different numbers
+ * (`checkSchemaRejectionRate`'s FAIL diagnosis prints `numerator/denominator`
+ * verbatim), so the denominator actually used is legible in the assertion,
+ * not inferred from a verdict both branches would share.
+ */
+function fullScanOpts(root: string): ScanOptions {
+  return baseOpts(root, { parseSubagents: true })
+}
+
+/** A well-formed depth-1 `user` line — passes the Zod schema cleanly. */
+function validUserLine(sessionId: string, uuid: string): string {
+  return JSON.stringify({
+    type: 'user',
+    uuid,
+    parentUuid: null,
+    sessionId,
+    timestamp: '2026-08-01T00:00:00.000Z',
+    promptSource: 'typed',
+    origin: { kind: 'human' },
+    message: { role: 'user', content: 'hello' },
+  })
+}
+
+/** A `user` line with an invalid `message.role` — fails the Zod schema, counted as `schema-mismatch`, field `message.role`. */
+function malformedUserLine(sessionId: string, uuid: string): string {
+  return JSON.stringify({
+    type: 'user',
+    uuid,
+    parentUuid: null,
+    sessionId,
+    timestamp: '2026-08-01T00:00:00.000Z',
+    message: { role: 'not-a-real-role', content: 'hello' },
+  })
+}
+
+describe('corpus verify: check 7 denominator selection over real scans', () => {
+  it('a default scan (parsedNested = 0) rates against depth1JsonParsedLines, not jsonParsedLines', async () => {
+    const root = makeTempDir('check7-default')
+    writeTempFileIn(
+      root,
+      'proj/session.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a001')}\n${malformedUserLine('sess-a', '00000000-0000-4000-8000-00000000a002')}\n`,
+    )
+    // Present on disk, but a DEFAULT scan (parseSubagents: false) never
+    // parses it — so filesParsed/filesParsedDepth1 (and parsedNested) are
+    // unaffected by this file. verify's OWN independent walk parses every
+    // depth regardless of --full (verify-independent.ts's module doc), so
+    // these two extra lines land in independent.jsonParsedLines but NOT in
+    // independent.depth1JsonParsedLines. Without this file, jsonParsedLines
+    // and depth1JsonParsedLines would both equal 2 in this fixture, and the
+    // rendered rate could not distinguish which one check 7 actually used —
+    // exactly the blind spot the first draft of this test had (see MUTATION
+    // 8's note below).
+    writeTempFileIn(
+      root,
+      'proj/session/subagents/agent-outer.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a003')}\n${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a004')}\n`,
+    )
+    const dbPath = makeTempDbPath()
+    const store = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      const options = baseOpts(root, { parseSubagents: false })
+      await runScan(depsFor(store, options), options)
+      const stats = store.query.corpusStats()
+      // Absolute anchor on the branch condition itself, not just the
+      // eventual rate: this store's parsedNested is exactly 0 (the depth-3
+      // file was seen but never parsed), so this test is really exercising
+      // the `parsedNested === 0` arm, not merely landing there by accident.
+      expect(stats.filesParsed).toBe(1)
+      expect(stats.filesParsed - stats.filesParsedDepth1).toBe(0)
+      expect(stats.anomalyCounts['schema-mismatch']).toBe(1)
+      statsJson = renderStats(stats, 'json', { readerVersion: READER_VERSION })
+    } finally {
+      store.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', root]),
+      )
+      // 1/2: the numerator (1 schema-mismatch) over depth1JsonParsedLines
+      // (2 — both lines sit in the one depth-1 file). NOT 1/4, which is what
+      // this same fixture would render if jsonParsedLines (4 — the depth-1
+      // pair plus the unparsed depth-3 pair verify's own walk still reads)
+      // were picked instead — the two denominators genuinely differ here, so
+      // this assertion actually pins which one ran.
+      expect(streams.stdout()).toContain(
+        'diagnosis: schema-rejection rate 50.0000% (1/2) is not < 0.1%',
+      )
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('a --full scan (parsedNested > 0) rates against jsonParsedLines: the same 1 schema-mismatch over all 4 parsed lines, not abstaining', async () => {
+    const root = makeTempDir('check7-full')
+    writeTempFileIn(
+      root,
+      'proj/session.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a001')}\n${malformedUserLine('sess-a', '00000000-0000-4000-8000-00000000a002')}\n`,
+    )
+    // A depth-3 subagent transcript with two more well-formed lines — present
+    // only so jsonParsedLines (4) differs from depth1JsonParsedLines (2).
+    writeTempFileIn(
+      root,
+      'proj/session/subagents/agent-outer.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a003')}\n${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a004')}\n`,
+    )
+    const dbPath = makeTempDbPath()
+    const store = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      const options = fullScanOpts(root)
+      await runScan(depsFor(store, options), options)
+      const stats = store.query.corpusStats()
+      // Absolute anchor: --full actually parsed something below depth 1 on
+      // THIS store, so parsedNested > 0 here is a fact about this run, not an
+      // assumption carried over from the task brief.
+      expect(stats.filesParsed - stats.filesParsedDepth1).toBeGreaterThan(0)
+      expect(stats.anomalyCounts['schema-mismatch']).toBe(1)
+      statsJson = renderStats(stats, 'json', { readerVersion: READER_VERSION })
+    } finally {
+      store.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', root]),
+      )
+      // The OLD guard (`stats.filesParsed > depth1FileCount`) would have
+      // reported UNCOMPUTABLE here forever after this exact scan shape —
+      // that is ateam-cim.32/.36, and spec:266 mandates --full for M0's
+      // report, so this was the COMMON case, not a corner one. The replaced
+      // guard COMPUTES instead: 1/4, the same numerator over the all-depth
+      // denominator (2 depth-1 lines + 2 depth-3 lines), never 1/2 — proving
+      // the branch actually switched denominators rather than reusing the
+      // depth-1-scoped one.
+      expect(streams.stdout()).toContain(
+        'diagnosis: schema-rejection rate 25.0000% (1/4) is not < 0.1%',
+      )
+      expect(streams.stdout()).not.toContain('UNCOMPUTABLE  Schema-rejection rate')
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+  })
+
+  // MUTATION 8 (verify.ts's checkSchemaRejectionRate denominator ternary):
+  // flipping `parsedNested === 0 ? depth1JsonParsedLines : jsonParsedLines` to
+  // its opposite turned the FIRST test above RED (rate printed `1/4`, not
+  // `1/2`) and the SECOND test above RED too (rate printed `1/2`, not `1/4`).
+  // Confirmed by hand, then restored via `git stash` (not `git checkout`,
+  // which would have discarded this file's other unstaged edits).
+})
+
+/**
+ * THE REGRESSION THAT MATTERS MOST (task brief). `files.parsed` is sticky —
+ * never reset (`store/db.ts`'s `markFileParsed` doc comment, db.ts:205-219) —
+ * so a `--full` scan followed by a DEFAULT rescan into the SAME store leaves
+ * `filesParsed` unchanged (still counting the depth-3 file parsed by the
+ * FIRST scan) while `filesParsedDepth1` also stays put. The OLD guard
+ * (`stats.filesParsed > depth1FileCount`, comparing a LIFETIME store count
+ * against a CURRENT-DISK walk) latched permanently the moment the --full scan
+ * ran and never released, even once every subsequent scan was a plain default
+ * scan — check 7 would abstain FOREVER on that store. spec:266 mandates
+ * --full for M0's report, so a --full scan followed by ordinary default
+ * rescans (someone re-running `corpus scan` day to day after the initial
+ * --full baseline) is exactly the routine case, not a corner one.
+ */
+describe('corpus verify: check 7 survives a --full scan then a default rescan into the same store', () => {
+  it('parsedNested stays > 0 after the default rescan, so check 7 still computes rather than abstaining', async () => {
+    const root = makeTempDir('check7-regression')
+    writeTempFileIn(
+      root,
+      'proj/session.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a001')}\n${malformedUserLine('sess-a', '00000000-0000-4000-8000-00000000a002')}\n`,
+    )
+    writeTempFileIn(
+      root,
+      'proj/session/subagents/agent-outer.jsonl',
+      `${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a003')}\n${validUserLine('sess-a', '00000000-0000-4000-8000-00000000a004')}\n`,
+    )
+    const dbPath = makeTempDbPath()
+
+    const store1 = openStore({ path: dbPath })
+    try {
+      const fullOptions = fullScanOpts(root)
+      await runScan(depsFor(store1, fullOptions), fullOptions)
+    } finally {
+      store1.close()
+    }
+
+    const store2 = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      const defaultOptions = baseOpts(root, { parseSubagents: false })
+      await runScan(depsFor(store2, defaultOptions), defaultOptions)
+      const stats = store2.query.corpusStats()
+      // Absolute anchor, the sticky-column claim itself: filesParsed is still
+      // 2 (the --full scan's count survives the default rescan below it),
+      // filesParsedDepth1 is still 1, so parsedNested is still > 0 — proving
+      // the STICKINESS this scenario exists to exercise, not merely
+      // asserting the eventual check-7 outcome and hoping the mechanism
+      // behind it was this one.
+      expect(stats.filesParsed).toBe(2)
+      expect(stats.filesParsedDepth1).toBe(1)
+      expect(stats.filesParsed - stats.filesParsedDepth1).toBeGreaterThan(0)
+      expect(stats.anomalyCounts['schema-mismatch']).toBe(1)
+      statsJson = renderStats(stats, 'json', { readerVersion: READER_VERSION })
+    } finally {
+      store2.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', root]),
+      )
+      // The property under test: NOT indeterminate/uncomputable, and rated
+      // against the ALL-DEPTH denominator (1/4) carried over from the --full
+      // scan, unaffected by the intervening default rescan. The old guard
+      // would have abstained here forever.
+      expect(streams.stdout()).toContain(
+        'diagnosis: schema-rejection rate 25.0000% (1/4) is not < 0.1%',
+      )
+      expect(streams.stdout()).not.toContain('UNCOMPUTABLE  Schema-rejection rate')
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+  })
+
+  // MUTATION 9 (verify.ts's checkSchemaRejectionRate): reverting to the OLD
+  // guard shape (`ctx.stats.filesParsed > ctx.depth1FileCount ?
+  // ctx.independent.jsonParsedLines : ctx.independent.depth1JsonParsedLines`,
+  // with an early `return indeterminate(...)` substituted for the old
+  // abstention path) turned this test RED — schema-rejection-rate printed
+  // UNCOMPUTABLE instead of the 1/4 diagnosis, since depth1FileCount (1,
+  // verify's own shallow walk over this root) sits below filesParsed (2) on a
+  // store shape that never changes across the default rescan, latching the
+  // abstention forever exactly as the task brief describes. Confirmed by
+  // hand, then restored via `git stash` (not `git checkout`, which would have
+  // discarded this file's other unstaged edits).
+})
+
+// -----------------------------------------------------------------------------
+// corpus verify: the hoisted cross-check runs above the branch (S5)
+// -----------------------------------------------------------------------------
+
+/**
+ * `checkSchemaRejectionRate`'s cross-check (`stats.filesParsedDepth1` vs
+ * verify's own `countDepth1Files` walk over `--source`) runs UNCONDITIONALLY,
+ * before `parsedNested` is even computed — see that function's own doc
+ * comment on why scoping it to the `parsedNested === 0` arm would let exactly
+ * the corruption it exists to catch escape by construction. A `--source`
+ * change into the same store is the concrete mechanism: `upsertFile` rewrites
+ * `files.depth` on every scan while `parsed` stays sticky (store/db.ts), so
+ * re-inventorying the SAME absolute file paths under a DIFFERENT root moves
+ * rows out of the depth-1 slice with no `--full` scan anywhere in the
+ * history.
+ *
+ * The tree below is hand-built rather than reusing `NESTED_ROOT`, because the
+ * mechanism needs one absolute file path visited under two different roots —
+ * `container/sub/proj/session.jsonl` is depth 1 under `container/sub` and
+ * depth 2 under `container` itself (its parent), with nothing else under
+ * `container` to make `filesSeen` noisy or non-deterministic. Probed by hand
+ * before writing this test (temporary scratch script, discarded): scanning
+ * `container` with `--full` after `container/sub` leaves
+ * `stats.filesParsedDepth1 = 0` while the file still physically sits where
+ * `container/sub`'s own depth-1 walk would still count it — which is exactly
+ * the disagreement this test drives `verify --source` into by pointing it at
+ * the STALE root.
+ */
+function verifyCrossCheckTree(): { readonly container: string; readonly rootA: string } {
+  const container = makeTempDir('verify-cross-check')
+  writeTempFileIn(
+    container,
+    'sub/proj/session.jsonl',
+    `${JSON.stringify({
+      type: 'user',
+      uuid: '00000000-0000-4000-8000-00000000a001',
+      parentUuid: null,
+      sessionId: 'sess-a',
+      timestamp: '2026-08-01T00:00:00.000Z',
+      promptSource: 'typed',
+      origin: { kind: 'human' },
+      message: { role: 'user', content: 'hello' },
+    })}\n`,
+  )
+  return { container, rootA: `${container}/sub` }
+}
+
+describe('corpus verify: a --source change moves a store across the parsedNested arm and check 7 goes indeterminate', () => {
+  it('scanning rootA then a different root (its parent) into the same store, then verifying against the STALE --source, reports indeterminate naming --source', async () => {
+    const { container, rootA } = verifyCrossCheckTree()
+    const dbPath = makeTempDbPath()
+
+    const store1 = openStore({ path: dbPath })
+    try {
+      const options = baseOpts(rootA, { parseSubagents: false })
+      await runScan(depsFor(store1, options), options)
+    } finally {
+      store1.close()
+    }
+
+    const store2 = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      // A DIFFERENT root (the parent of rootA) into the SAME store, --full so
+      // the now-depth-2 file is parsed regardless of depth gating.
+      const options = fullScanOpts(container)
+      await runScan(depsFor(store2, options), options)
+      const stats = store2.query.corpusStats()
+      // Absolute anchor: the SAME store now reports zero depth-1 parsed
+      // files — the file that WAS depth 1 under rootA is depth 2 under
+      // container, and upsertFile rewrote its depth in place (same absolute
+      // path, same files.path row).
+      expect(stats.filesParsedDepth1).toBe(0)
+      statsJson = renderStats(stats, 'json', { readerVersion: READER_VERSION })
+    } finally {
+      store2.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      // --source is rootA, deliberately STALE relative to the store's most
+      // recent scan (container) — the operator-error shape this cross-check
+      // exists to catch. Verify's own walk over rootA still finds the file
+      // sitting at depth 1 there (nothing on disk under rootA changed), so
+      // depth1FileCount (1) disagrees with stats.filesParsedDepth1 (0).
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', rootA]),
+      )
+      expect(streams.stdout()).toContain('[MIXED]       UNCOMPUTABLE  Schema-rejection rate')
+      expect(streams.stdout()).toContain(
+        "reason: production's depth-1 parsed-file count (0) and verify's independent depth-1 file count (1) disagree",
+      )
+      expect(streams.stdout()).toContain('a different --source between scans (ateam-cim.27)')
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+  })
+
+  // MUTATION 10 (verify.ts's checkSchemaRejectionRate cross-check guard):
+  // commenting out the `if (depth1Diff > depth1Reference * 0.01) { return
+  // indeterminate(...) }` block entirely (falling through to the parsedNested
+  // branch unconditionally) turned this test RED — the report printed a PASS
+  // for schema-rejection rate instead of UNCOMPUTABLE, since with the cross-
+  // check gone, parsedNested (filesParsed=1 - filesParsedDepth1=0 = 1, > 0)
+  // would have picked independent.jsonParsedLines and computed a rate anyway,
+  // silently trusting production's filesParsedDepth1 over verify's own walk —
+  // precisely the "reduction in this harness's independence" the check's doc
+  // comment warns against. Confirmed by hand, then restored via `git stash`.
+})
+
+// -----------------------------------------------------------------------------
+// corpus verify: empty corpus (S5)
+// -----------------------------------------------------------------------------
+
+/**
+ * `computeInvalidity` (verify.ts) keys `'empty-corpus'` off
+ * `independent.filesSeen === 0` — verify's OWN walk finding nothing under
+ * `--source`, never `stats.filesSeen` (a snapshot merely CLAIMING zero against
+ * a real corpus is check 1a's job to fail, not this run-level finding's). An
+ * empty, readable directory is what makes that condition true here.
+ */
+describe('corpus verify: an empty corpus under --source invalidates the run', () => {
+  it('invalidity is exactly [empty-corpus], the per-check table is suppressed in text, JSON summary is null, and exit is EXIT_CHECK_FAILED', async () => {
+    const emptyRoot = makeTempDir('verify-empty-corpus')
+    const dbPath = makeTempDbPath()
+    const store = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      // No scan at all: an untouched store's corpusStats() is the honest
+      // "zero of everything" snapshot a real `corpus stats --json` on a fresh
+      // database would emit.
+      const stats = store.query.corpusStats()
+      expect(stats.filesSeen).toBe(0)
+      statsJson = renderStats(stats, 'json', { readerVersion: READER_VERSION })
+    } finally {
+      store.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', emptyRoot, '--json']),
+      )
+      const parsed = JSON.parse(streams.stdout()) as {
+        invalidity: readonly { reason: string }[]
+        summary: unknown
+        checks: Record<string, unknown>
+      }
+      expect(parsed.invalidity).toHaveLength(1)
+      expect(parsed.invalidity[0]?.reason).toBe('empty-corpus')
+      expect(parsed.summary).toBeNull()
+      // JSON never suppresses `checks`, unlike text — requirement stated
+      // explicitly in verify-render.ts's module doc comment ("JSON does not
+      // suppress, ever"). Asserted here so this test's "summary: null" claim
+      // is not mistaken for "checks is null too."
+      expect(Object.keys(parsed.checks)).toHaveLength(10)
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+
+    // Same run, text format: the per-check table is suppressed entirely (only
+    // the invalidity banner prints) — verify-render.ts's requirement-2 ruling.
+    // A fresh CLI invocation, not a re-render of the same report object, so
+    // this exercises runCorpus's --json branch selection too, not just
+    // renderVerify in isolation.
+    const textStreams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', emptyRoot]),
+      )
+      expect(textStreams.stdout()).toContain('RUN INVALID')
+      expect(textStreams.stdout()).toContain('empty-corpus')
+      expect(textStreams.stdout()).not.toContain('PASS')
+      expect(textStreams.stdout()).not.toContain('Summary:')
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      textStreams.restore()
+    }
+  })
+
+  // MUTATION 11 (verify.ts's computeInvalidity, the `independent.filesSeen ===
+  // 0` guard): changing it to `independent.filesSeen === 0 && false` (so the
+  // clause never fires) turned this test RED on all four assertions that
+  // depend on invalidity being non-empty (invalidity length, reason, summary
+  // being null, and the text banner) — the JSON summary populated as a real
+  // object instead of null, and the text render fell through to the ordinary
+  // per-check table. Confirmed by hand, then restored via `git stash`.
+})
+
+// -----------------------------------------------------------------------------
+// corpus verify: snapshot B from a scan's trailing render (S5)
+// -----------------------------------------------------------------------------
+
+/**
+ * TASK BRIEF'S OWN INSTRUCTION: check whether a JSON snapshot B can be
+ * produced from `corpus scan`'s own trailing output before writing a test
+ * that claims it. It cannot, and the reason is visible directly in
+ * `src/cli/corpus.ts`'s `scan` branch: its trailing render always calls
+ * `renderStats(..., 'text', { ... })` (corpus.ts, the scan branch) — there is
+ * no `--json` flag on `SCAN_FLAG_SCHEMA` (`app/args.ts`) for a human to
+ * request one, and the CLI never offers the choice. So "a snapshot B built
+ * from `corpus scan`'s trailing render, fed to `--snapshot-b`" is not
+ * reachable through the CLI at all, and this file does not claim otherwise.
+ *
+ * What IS reachable, and what this test actually proves: `computeInvalidity`
+ * reads `stats.anomalyMeasured['unexpected-depth']` (a field on the ADMITTED
+ * JSON payload, not on how it was rendered) to decide
+ * `'stats-from-scan-trailing-render'`. `renderStats`'s own `anomalyMeasured`
+ * construction (`stats.ts`) sets that flag from whether `meta.walkAnomalyCounts`
+ * was supplied to the render call — true only when a live `ScanSummary` was
+ * available to merge, which happens in exactly one place in this codebase:
+ * the `scan` branch's trailing call (`corpus.ts`, passing
+ * `result.summary.anomalyCounts`). This test drives that exact call — a real
+ * `runScan`, its real `result.summary.anomalyCounts` fed to `renderStats`, in
+ * the same shape `corpus.ts`'s `scan` branch uses — and confirms the resulting
+ * JSON, when piped into `corpus verify`, produces exactly the invalidity
+ * finding `computeInvalidity` names for it. This test does NOT prove the
+ * snapshot came from the CLI's own trailing text output; it proves the field
+ * that `computeInvalidity` actually reads is set by the identical call shape
+ * that output is built from. `corpus-cli.test.ts`'s existing "cim.10
+ * walk-anomaly merge" test above already pins the JSON-shape half of this
+ * (`anomalyMeasured['unexpected-depth'] === true`); this test carries that one
+ * step further, through `corpus verify`'s invalidity computation.
+ */
+describe('corpus verify: a snapshot carrying anomalyMeasured[unexpected-depth]=true invalidates the run as stats-from-scan-trailing-render', () => {
+  it('a stats JSON built the same way corpus scan builds its trailing render populates invalidity, even though every check still runs its ordinary verdict', async () => {
+    // A `.jsonl` directly in the project directory (no session file) is not
+    // depth {1,3,5} — walkCorpus reports `unexpected-depth` for exactly this
+    // shape, same fixture idiom as the existing cim.10 test above.
+    const root = makeTempDir('verify-scan-trailing-render')
+    verifyFixtureCorpus(root)
+    writeTempFileIn(root, 'x.jsonl', '{"type":"x-fixture-note","note":"depth probe"}\n')
+    const dbPath = makeTempDbPath()
+
+    const store = openStore({ path: dbPath })
+    let statsJson: string
+    try {
+      const options = baseOpts(root, { parseSubagents: true })
+      const result = await runScan(depsFor(store, options), options)
+      // Absolute anchor: this run actually observed unexpected-depth, so the
+      // merge below is exercising a real, non-degenerate walk summary.
+      expect(result.summary.anomalyCounts['unexpected-depth']).toBe(1)
+      // The EXACT call shape corpus.ts's scan branch uses for its trailing
+      // render, reproduced here in JSON rather than text so the payload can
+      // be piped into verify.
+      statsJson = renderStats(store.query.corpusStats(), 'json', {
+        readerVersion: READER_VERSION,
+        walkAnomalyCounts: result.summary.anomalyCounts,
+      })
+    } finally {
+      store.close()
+    }
+
+    const parsedSnapshot = JSON.parse(statsJson) as { anomalyMeasured: Record<string, boolean> }
+    expect(parsedSnapshot.anomalyMeasured['unexpected-depth']).toBe(true)
+
+    const streams = captureStreams()
+    try {
+      const code = await withStdin(pipedStdin(statsJson), () =>
+        runCorpus(['verify', '--source', root, '--json']),
+      )
+      const parsed = JSON.parse(streams.stdout()) as {
+        invalidity: readonly { reason: string; detail: string }[]
+        summary: unknown
+      }
+      expect(parsed.invalidity).toHaveLength(1)
+      expect(parsed.invalidity[0]?.reason).toBe('stats-from-scan-trailing-render')
+      expect(parsed.invalidity[0]?.detail).toContain('snapshot A')
+      expect(parsed.summary).toBeNull()
+      expect(code).toBe(EXIT_CHECK_FAILED)
+    } finally {
+      streams.restore()
+    }
+  })
+
+  // MUTATION 12 (verify.ts's computeInvalidity, the `stats.anomalyMeasured['unexpected-depth']`
+  // clause for snapshot A): deleting that `if` block turned this test RED —
+  // `invalidity` came back empty and `summary` populated as a real object
+  // instead of null, even though the snapshot's own
+  // `anomalyMeasured['unexpected-depth']` was still `true` (confirmed
+  // unaffected by the mutation, since that flag is set by stats.ts, a
+  // different module). Confirmed by hand, then restored via `git stash`.
+})
+
+// -----------------------------------------------------------------------------
+// label sample: the depth1Only bound under --full, through the real CLI (S5)
+// -----------------------------------------------------------------------------
+
+/**
+ * `tests/integration/label-cli.test.ts` already proves this exact property
+ * against a hand-built `buildTripwireTree()` store, driving `runLabel`
+ * directly over a store built by `runScan` called in-process. This test's job
+ * is narrower and specific to this file's remit: proving the SAME bound holds
+ * when the SCAN half also goes through the real `corpus scan --full` CLI
+ * entry point (`runCorpus(['scan', ...])`), not `runScan` called directly —
+ * so the composition of `parseScanArgs`'s `--full` flag all the way through
+ * to `store.ingest` is what is under test here, layered on top of
+ * `label-cli.test.ts`'s already-covered sampler-side mechanism.
+ *
+ * THE FIRST DRAFT OF THIS TEST WAS VACUOUS, caught by hand-mutating
+ * `SAMPLE_PROMPT_FILTER.depth1Only` to `false` and finding it stayed GREEN. It
+ * reused `fixtures/corpus/nested-depths/`'s frozen bytes directly, and that
+ * fixture gives all three files (depths 1/3/5) the SAME `sessionId` — exactly
+ * the trap `label-cli.test.ts`'s own `buildTripwireTree` doc comment names:
+ * `loadSession`'s delete-then-reinsert is keyed on `session_id`
+ * (`db.ts`, `deleteSession.run(bundle.sessionId)`), so only the LAST-settled
+ * bundle's prompts survive in `prompts` regardless of what `depth1Only` does.
+ * The tripwire string was absent from the sample because it had already been
+ * deleted from the store by an unrelated collision, not because depth gating
+ * excluded it — the assertion passed for the wrong reason. The tree below
+ * gives each depth its own session id, the same fix `buildTripwireTree` makes
+ * for the same reason (see that function's doc comment for the full
+ * argument), so this is a real test of the mechanism it claims to cover.
+ */
+describe('corpus verify / label interplay: label sample under a --full corpus-CLI scan stays depth-bounded', () => {
+  it('a sample drawn after `corpus scan --full` (real CLI) never contains the depth-3 tripwire prompt', async () => {
+    const root = makeTempDir('cli-full-scan-label-sample')
+    const tripwireLine = (
+      sessionId: string,
+      uuid: string,
+      content: string,
+      isSidechain: boolean,
+    ): string =>
+      JSON.stringify({
+        type: 'user',
+        uuid,
+        parentUuid: null,
+        sessionId,
+        isSidechain,
+        timestamp: '2026-08-01T00:00:00.000Z',
+        cwd: '/home/fixture/proj',
+        promptSource: 'typed',
+        origin: { kind: 'human' },
+        message: { role: 'user', content },
+      })
+    writeTempFileIn(
+      root,
+      'proj/s-depth1.jsonl',
+      `${tripwireLine('s-depth1', '00000000-0000-4000-8000-000000002001', 'a real depth-1 human prompt', false)}\n`,
+    )
+    writeTempFileIn(
+      root,
+      'proj/s-depth1/subagents/agent-outer.jsonl',
+      `${tripwireLine('s-depth3', '00000000-0000-4000-8000-000000002002', 'TRIPWIRE-SUBAGENT-PROMPT', true)}\n`,
+    )
+    const dbPath = makeTempDbPath()
+
+    const streams = captureStreams()
+    try {
+      const code = await runCorpus(['scan', '--source', root, '--full', '--db', dbPath])
+      expect(code).toBe(EXIT_OK)
+      // Absolute anchor: the depth-3 tripwire file was actually parsed by
+      // this run (--full), so the sampler had a real chance to leak it —
+      // proving absence below is depth-gating, not an empty population or
+      // (per this test's own doc comment) a session-id collision quietly
+      // deleting the record before the sampler ever saw it.
+      expect(streams.stdout()).toContain('2 parsed')
+    } finally {
+      streams.restore()
+    }
+
+    const { runLabel } = await import('../../src/cli/label.ts')
+    const outPath = join(makeTempDir('cli-full-scan-label-out'), 'sample.json')
+    const stdout = captureStreams()
+    try {
+      const code = runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '1000',
+        '--seed',
+        '7',
+        '--out',
+        outPath,
+      ])
+      expect(code).toBe(EXIT_OK)
+      const written = readFileBytes(outPath).toString('utf8')
+      expect(written).not.toContain('TRIPWIRE-SUBAGENT-PROMPT')
+      const parsedSample = JSON.parse(written) as { items: readonly { text: string }[] }
+      expect(parsedSample.items.some((item) => item.text === 'a real depth-1 human prompt')).toBe(
+        true,
+      )
+    } finally {
+      stdout.restore()
+    }
+  })
+
+  // MUTATION 13 (src/label/sample.ts's SAMPLE_PROMPT_FILTER.depth1Only):
+  // flipping `true` to `false` turned this test RED — the written sample
+  // contained TRIPWIRE-SUBAGENT-PROMPT. Confirmed by hand, then restored via
+  // `git stash` (not `git checkout`, which would have discarded this file's
+  // other unstaged edits). This is a NEW mutation, not a restatement of
+  // label-cli.test.ts's own tripwire mutation: that test never drives
+  // `corpus scan`'s CLI entry point, so this is the only place the
+  // --full-through-parseScanArgs-through-store.ingest composition is checked
+  // against the depth1Only bound together, in one run.
 })

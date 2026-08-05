@@ -618,15 +618,20 @@ function addNestedFile(root: string): void {
 }
 
 describe('check 7: schema-rejection-rate, parsedNested === 0 (depth-1-scoped denominator)', () => {
-  it('MUTATION (a): flipping `parsedNested === 0` to `!== 0` selects the wrong (all-depth) denominator and goes RED', () => {
-    // Documents the mutation-testing claim from the task brief. The baseline
-    // fixture has parsedNested === 0 (filesParsed === filesParsedDepth1 ===
-    // 2), so this regime's denominator must be depth1JsonParsedLines (52),
-    // not jsonParsedLines. Asserted concretely below via the `value` field —
-    // both regimes currently agree numerically on this specific fixture
-    // (both denominators are 52), so this test alone cannot distinguish the
-    // branches; the parsedNested>0 describe block below (with a genuinely
-    // different denominator) is what actually pins the branch choice.
+  it('computes against the depth-1 denominator when nothing below depth 1 has been parsed', () => {
+    // TITLE SAYS ONLY WHAT THIS TEST PROVES. An earlier title claimed it went
+    // RED under a `parsedNested === 0` -> `!== 0` mutation; it does not, and
+    // the reason is below. A title is what CI prints, so a title asserting a
+    // mutation result the assertion cannot produce is the same green-lie shape
+    // this suite exists to catch, one level up from the code.
+    //
+    // The baseline fixture has parsedNested === 0 (filesParsed ===
+    // filesParsedDepth1 === 2), so this regime's denominator must be
+    // depth1JsonParsedLines (52). But both denominators happen to be 52 on
+    // THIS fixture, so no assertion here can distinguish the branches. What it
+    // does prove: the depth-1 regime computes rather than abstaining. The
+    // parsedNested>0 describe block below, where the two denominators
+    // genuinely differ, is what pins the branch choice.
     const root = makeTempDir('verify-c7-parsednested-zero')
     buildBaselineCorpus(root)
     const report = runVerify(realDeps(root))
@@ -754,6 +759,37 @@ describe('check 7: schema-rejection-rate, parsedNested > 0 (all-depth denominato
     if (outcome.status !== 'fail') throw new Error('unreachable: asserted fail above')
     expect(outcome.diagnosis).toMatch(/1\/55/)
     expect(outcome.diagnosis).not.toMatch(/1\/52/)
+  })
+})
+
+describe('check 7: schema-rejection-rate, the incoherent-snapshot inhabitant', () => {
+  it('abstains when filesParsedDepth1 exceeds filesParsed — a state no real store can produce', () => {
+    const root = makeTempDir('verify-c7-incoherent')
+    buildBaselineCorpus(root)
+    // From a real store this is unreachable: filesParsedDepth1 is a strict SQL
+    // subset of filesParsed. But verify never reads the store — it reads a
+    // piped payload, and StatsBody validates the two fields INDEPENDENTLY as
+    // non-negative ints with nothing relating them, so a forged or corrupted
+    // snapshot can carry a depth-1 count above its own total.
+    //
+    // filesParsedDepth1 is set to 2, MATCHING the independent walk's depth-1
+    // file count, so the cross-check above passes and cannot mask this. Only
+    // the coherence guard can catch it. Without that guard parsedNested is -1,
+    // which is neither `=== 0` nor caught by anything, so it falls silently
+    // into the else-branch and gets graded against the all-depth denominator.
+    const report = runVerify(
+      realDeps(root, {}, baselineStats({ filesParsed: 1, filesParsedDepth1: 2 })),
+    )
+    const outcome = report.checks['schema-rejection-rate']
+    expect(outcome.status).toBe('indeterminate')
+    if (outcome.status !== 'indeterminate') {
+      throw new Error('unreachable: asserted indeterminate above')
+    }
+    expect(outcome.reason).toMatch(/internally incoherent/)
+    // Both numbers named: a reader has to be able to see WHICH pair
+    // contradicted, not just that something did.
+    expect(outcome.reason).toMatch(/\b2\b/)
+    expect(outcome.reason).toMatch(/\b1\b/)
   })
 })
 
