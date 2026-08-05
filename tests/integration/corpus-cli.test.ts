@@ -509,6 +509,7 @@ function verifyFixtureStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
   return {
     filesSeen: 1,
     filesParsed: 1,
+    filesParsedDepth1: 1,
     sessions: 1,
     projects: 1,
     totalUserRecords: 25,

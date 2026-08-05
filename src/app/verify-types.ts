@@ -524,12 +524,31 @@ export interface VerifyDeps {
  *   "I compared two things and they disagree," and there is nothing to
  *   compare here — the corpus itself would not hold still long enough to be
  *   measured once.
+ * - `'empty-corpus'` — the independent walk saw zero files
+ *   (`VerifyIndependentResult.filesSeen === 0`). An empty corpus makes SIX
+ *   checks report `pass` (`find-agreement-files`, `find-agreement-sessions`,
+ *   `find-agreement-projects`, `independent-filter`, `token-sums`,
+ *   `cache-read-ratio`) because each is a `0 === 0` comparison, and `0 === 0`
+ *   is a legitimate exact match by every check's own arithmetic — nothing in
+ *   any single check's logic is wrong. What is wrong is the PROVENANCE: an
+ *   empty corpus means nothing was ever read, so six green verdicts would
+ *   describe a run that touched no data, which is `docs/protocols/report-scoring.md:66-76`'s
+ *   decoy-failure shape one level up — a gate a human can look past by
+ *   reading verdicts instead of asking what produced them. This reason keys
+ *   off `independent.filesSeen === 0` — the module's OWN walk, computed
+ *   without importing the production query layer — and never off
+ *   `stats.filesSeen`, the piped `corpus stats --json` snapshot: a stats
+ *   snapshot that merely CLAIMS zero files against a real, non-empty corpus
+ *   is a production bug, and conflating that with a genuinely empty corpus
+ *   would let it escape as a shrug ("empty corpus") instead of failing check
+ *   1a (`find-agreement-files`) the way a real miscount should.
  */
 export type RunInvalidityReason =
   | 'reader-version-mismatch'
   | 'snapshots-not-distinct-runs'
   | 'stats-from-scan-trailing-render'
   | 'corpus-mutated-during-run'
+  | 'empty-corpus'
 
 /**
  * A run-invalidity finding: which precondition failed, and a human-readable

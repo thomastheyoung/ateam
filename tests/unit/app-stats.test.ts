@@ -26,6 +26,7 @@ const ALL_NINE_KINDS: readonly AnomalyKind[] = [
 const ZERO_STATS: CorpusStats = {
   filesSeen: 0,
   filesParsed: 0,
+  filesParsedDepth1: 0,
   sessions: 0,
   projects: 0,
   totalUserRecords: 0,
@@ -59,6 +60,12 @@ function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
   return {
     filesSeen: 2501,
     filesParsed: 597,
+    // Equal to `filesParsed`: this baseline fixture models a store nothing
+    // below depth 1 has ever been parsed into (`sessions: 597` below is the
+    // same figure, for the same reason). Tests exercising the nested case —
+    // `filesParsedDepth1 < filesParsed` — override both explicitly; see
+    // 'filesParsedDepth1' below.
+    filesParsedDepth1: 597,
     sessions: 597,
     projects: 40,
     totalUserRecords: 27831,
@@ -191,6 +198,42 @@ describe('renderStats — files seen vs files parsed (criterion 1)', () => {
     const stats = realisticStats({ filesSeen: 2501, filesParsed: 597 })
     const text = renderStats(stats, 'text', META)
     expect(text).toMatch(/1\s*:\s*4\.19/)
+  })
+})
+
+describe('renderStats — filesParsedDepth1 (ateam-cim.36)', () => {
+  // Pinned at zero: a store with no completed scan has parsed nothing at any
+  // depth, so the depth-1 slice is zero same as `filesParsed` itself.
+  it('is 0 for a store with nothing parsed', () => {
+    const json = renderStats(ZERO_STATS, 'json', META)
+    const parsed = JSON.parse(json) as { filesParsedDepth1: number }
+    expect(parsed.filesParsedDepth1).toBe(0)
+  })
+
+  // Pinned at a nonzero value EQUAL to filesParsed: models a store nothing
+  // below depth 1 has ever been parsed into. A fixture that always has
+  // filesParsedDepth1 === filesParsed cannot catch a scoping regression (a
+  // mutant that hardcodes the field to `stats.filesParsed` would pass this
+  // alone) — see the next case for the one that catches exactly that.
+  it('equals filesParsed for a store with only depth-1 files ever parsed', () => {
+    const stats = realisticStats({ filesSeen: 2501, filesParsed: 597, filesParsedDepth1: 597 })
+    const json = renderStats(stats, 'json', META)
+    const parsed = JSON.parse(json) as { filesParsed: number; filesParsedDepth1: number }
+    expect(parsed.filesParsedDepth1).toBe(597)
+    expect(parsed.filesParsedDepth1).toBe(parsed.filesParsed)
+  })
+
+  // Pinned STRICTLY LESS than filesParsed: models a store that has, at some
+  // point in its lifetime, been scanned with --full — nested (depth 3/5)
+  // files were parsed in addition to depth-1 ones, so the two counts diverge.
+  // This is the case that proves the query is actually scoped by `depth = 1`
+  // and not silently equal to `filesParsed` (see ateam-cim.36).
+  it('is strictly less than filesParsed for a store with nested files ever parsed', () => {
+    const stats = realisticStats({ filesSeen: 2501, filesParsed: 597, filesParsedDepth1: 220 })
+    const json = renderStats(stats, 'json', META)
+    const parsed = JSON.parse(json) as { filesParsed: number; filesParsedDepth1: number }
+    expect(parsed.filesParsedDepth1).toBe(220)
+    expect(parsed.filesParsedDepth1).toBeLessThan(parsed.filesParsed)
   })
 })
 

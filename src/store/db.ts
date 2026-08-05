@@ -645,6 +645,7 @@ function createQueryApi(db: Database.Database): QueryApi {
 
       if (filter.humanOnly === true) clauses.push('p.is_human = 1')
       if (filter.finalPathOnly === true) clauses.push('p.on_final_path = 1')
+      if (filter.depth1Only === true) clauses.push('p.is_depth1 = 1')
       if (filter.projectDir !== undefined) {
         clauses.push('pr.dir_name = ?')
         params.push(filter.projectDir)
@@ -776,6 +777,15 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
   const filesParsed =
     db.prepare<[], { readonly c: number }>('SELECT count(*) AS c FROM files WHERE parsed = 1').get()
       ?.c ?? 0
+  // The depth-1 slice of `filesParsed` — see `CorpusStats.filesParsedDepth1`'s
+  // doc comment (src/store/types.ts) for why this exists and the
+  // fixed-`--source`-root precondition it relies on.
+  const filesParsedDepth1 =
+    db
+      .prepare<[], { readonly c: number }>(
+        'SELECT count(*) AS c FROM files WHERE parsed = 1 AND depth = 1',
+      )
+      .get()?.c ?? 0
   const sessions =
     db.prepare<[], { readonly c: number }>('SELECT count(*) AS c FROM sessions').get()?.c ?? 0
   const projects =
@@ -874,6 +884,7 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
   return {
     filesSeen,
     filesParsed,
+    filesParsedDepth1,
     sessions,
     projects,
     totalUserRecords,

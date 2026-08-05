@@ -148,6 +148,7 @@ function baselineStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
   return {
     filesSeen: 2,
     filesParsed: 2,
+    filesParsedDepth1: 2,
     sessions: 2,
     projects: 2,
     totalUserRecords: 50,

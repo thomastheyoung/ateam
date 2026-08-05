@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { buildArgsJson } from '../../src/app/reader-version.ts'
 import {
   parseCliFlags,
+  parseSampleArgs,
   parseScanArgs,
   parseStatsArgs,
   parseVerifyArgs,
+  SAMPLE_FLAG_SCHEMA,
   SCAN_FLAG_SCHEMA,
   VERIFY_FLAG_SCHEMA,
 } from '../../src/app/args.ts'
@@ -94,6 +96,147 @@ describe('parseScanArgs — --concurrency', () => {
   it('defaults to DEFAULT_CONCURRENCY when omitted', () => {
     const options = parseScanArgs([])
     expect(options.concurrency).toBe(DEFAULT_CONCURRENCY)
+  })
+})
+
+/** A well-formed argv, so each test below can override exactly one flag. */
+function sampleArgv(overrides: Record<string, string | undefined> = {}): string[] {
+  const values: Record<string, string | undefined> = {
+    n: '5',
+    seed: '42',
+    out: '/tmp/sample.json',
+    ...overrides,
+  }
+  const argv: string[] = []
+  for (const [flag, value] of Object.entries(values)) {
+    if (value === undefined) continue
+    argv.push(`--${flag}`, value)
+  }
+  return argv
+}
+
+describe('parseSampleArgs — --n', () => {
+  it('is required', () => {
+    expect(() => parseSampleArgs(sampleArgv({ n: undefined }))).toThrow(UsageError)
+  })
+
+  it('rejects zero', () => {
+    expect(() => parseSampleArgs(sampleArgv({ n: '0' }))).toThrow(UsageError)
+  })
+
+  it('rejects negative numbers', () => {
+    // `--n -1` never reaches this module's own validation — node:util's
+    // parseArgs treats a bare `-1` following a string-valued flag as
+    // ambiguous and throws first (same TypeError->UsageError translation
+    // `runParseArgs` performs for every flag). `--n=-1` is the inline-value
+    // form that actually exercises parsePositiveIntFlag's own `parsed <= 0`
+    // check — see the identical note on the `--seed` describe block.
+    expect(() => parseSampleArgs(sampleArgv({ n: undefined }).concat('--n=-1'))).toThrow(UsageError)
+  })
+
+  it('rejects non-integers', () => {
+    expect(() => parseSampleArgs(sampleArgv({ n: '2.5' }))).toThrow(UsageError)
+  })
+
+  it('rejects non-numeric input', () => {
+    expect(() => parseSampleArgs(sampleArgv({ n: 'abc' }))).toThrow(UsageError)
+  })
+
+  it('rejects trailing-garbage input parseInt would silently truncate', () => {
+    expect(() => parseSampleArgs(sampleArgv({ n: '3abc' }))).toThrow(UsageError)
+  })
+
+  it('accepts a valid positive integer', () => {
+    expect(parseSampleArgs(sampleArgv({ n: '10' })).n).toBe(10)
+  })
+})
+
+describe('parseSampleArgs — --seed', () => {
+  it('is required', () => {
+    expect(() => parseSampleArgs(sampleArgv({ seed: undefined }))).toThrow(UsageError)
+  })
+
+  it('accepts 0 — a positive-int check would wrongly reject this', () => {
+    expect(parseSampleArgs(sampleArgv({ seed: '0' })).seed).toBe(0)
+  })
+
+  it('rejects a negative seed', () => {
+    // `--seed -1` never reaches this module's own validation: node:util's
+    // parseArgs treats a bare `-1` after a string-valued flag as ambiguous
+    // (it looks like another flag) and throws before parseSeedFlag ever
+    // runs — see runParseArgs's TypeError->UsageError translation. `--seed=-1`
+    // is the inline-value form parseArgs accepts as a value, so this is what
+    // actually exercises parseSeedFlag's own `parsed < 0` check; the plain
+    // `sampleArgv({ seed: '-1' })` form would pass this test even if that
+    // check were deleted, for a reason unrelated to it.
+    expect(() => parseSampleArgs(sampleArgv({ seed: undefined }).concat('--seed=-1'))).toThrow(
+      UsageError,
+    )
+  })
+
+  it('rejects a seed at 2^32 (out of createRng’s domain)', () => {
+    expect(() => parseSampleArgs(sampleArgv({ seed: String(2 ** 32) }))).toThrow(UsageError)
+  })
+
+  it('accepts a seed at 2^32 - 1 (the top of createRng’s domain)', () => {
+    expect(parseSampleArgs(sampleArgv({ seed: String(2 ** 32 - 1) })).seed).toBe(2 ** 32 - 1)
+  })
+
+  it('rejects non-integers', () => {
+    expect(() => parseSampleArgs(sampleArgv({ seed: '1.5' }))).toThrow(UsageError)
+  })
+
+  it('rejects non-numeric input', () => {
+    expect(() => parseSampleArgs(sampleArgv({ seed: 'abc' }))).toThrow(UsageError)
+  })
+})
+
+describe('parseSampleArgs — --out', () => {
+  it('is required', () => {
+    expect(() => parseSampleArgs(sampleArgv({ out: undefined }))).toThrow(UsageError)
+  })
+
+  it('is used verbatim', () => {
+    expect(parseSampleArgs(sampleArgv({ out: '/x/y/z.json' })).out).toBe('/x/y/z.json')
+  })
+})
+
+describe('parseSampleArgs — --strategy', () => {
+  it('defaults to uniform when omitted', () => {
+    expect(parseSampleArgs(sampleArgv()).strategy).toBe('uniform')
+  })
+
+  it('accepts stratified', () => {
+    expect(parseSampleArgs(sampleArgv({ strategy: 'stratified' })).strategy).toBe('stratified')
+  })
+
+  it('rejects an unrecognised strategy', () => {
+    expect(() => parseSampleArgs(sampleArgv({ strategy: 'random' }))).toThrow(UsageError)
+  })
+})
+
+describe('parseSampleArgs — --no-store', () => {
+  it('defaults to false when omitted', () => {
+    expect(parseSampleArgs(sampleArgv()).noStore).toBe(false)
+  })
+
+  it('is true when passed', () => {
+    const options = parseSampleArgs([...sampleArgv(), '--no-store'])
+    expect(options.noStore).toBe(true)
+  })
+})
+
+describe('parseSampleArgs — unknown flags', () => {
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseSampleArgs([...sampleArgv(), '--unknown-flag'])).toThrow(UsageError)
+  })
+})
+
+describe('SAMPLE_FLAG_SCHEMA', () => {
+  it('declares exactly the five flags parseSampleArgs validates', () => {
+    expect(Object.keys(SAMPLE_FLAG_SCHEMA).sort()).toEqual(
+      ['n', 'seed', 'out', 'strategy', 'no-store'].sort(),
+    )
   })
 })
 

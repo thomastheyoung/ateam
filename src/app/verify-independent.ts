@@ -79,8 +79,10 @@ export interface VerifyIndependentResult {
   readonly depth1HumanPromptUuids: ReadonlySet<string>
   /** Four separate totals from assistant records' top-level `message.usage`, `iterations` ignored entirely. */
   readonly tokenSums: TokenSums
-  /** Lines where `JSON.parse` succeeded — check 7's denominator, which exists nowhere in the database (`finishRun` discards its `ScanSummary`, db.ts:529). */
+  /** Lines where `JSON.parse` succeeded, at every depth — the `find -type f`-equivalent population, no depth filtering. */
   readonly jsonParsedLines: number
+  /** Lines where `JSON.parse` succeeded, restricted to files at depth 1 — check 7's denominator (spec:347's "parsed lines"), which exists nowhere in the database (`finishRun` discards its `ScanSummary`, db.ts:529). Differs from `jsonParsedLines` ONLY in depth scope: both increment on the identical "JSON.parse succeeded" event, so a check pairing this against a depth-1-scoped numerator (`anomalyCounts['schema-mismatch']` under a default, non-`--full` scan) compares two numbers over the same population. Pairing the numerator against the all-depth `jsonParsedLines` instead would bias the rate low — inflating the denominator with depth-3/5 subagent lines the numerator never had a chance to reject — which is exactly the direction that hides a real rejection problem. */
+  readonly depth1JsonParsedLines: number
   /** Lines where `JSON.parse` threw. */
   readonly corruptLines: number
   /** Files whose size or mtime changed between the initial read and a re-stat. Non-empty makes the whole run INVALID — W3a decides what that means, this module only reports the list. */
@@ -359,6 +361,7 @@ export function runVerifyIndependent(
   let cacheCreationSum = 0
   let cacheReadSum = 0
   let jsonParsedLines = 0
+  let depth1JsonParsedLines = 0
   let corruptLines = 0
   const mutatedFiles: MutatedFile[] = []
 
@@ -404,6 +407,7 @@ export function runVerifyIndependent(
         continue
       }
       jsonParsedLines += 1
+      if (file.depth === 1) depth1JsonParsedLines += 1
       if (!isRecord(parsed)) continue
 
       const type = getString(parsed, 'type')
@@ -474,6 +478,7 @@ export function runVerifyIndependent(
       cacheRead: cacheReadSum,
     },
     jsonParsedLines,
+    depth1JsonParsedLines,
     corruptLines,
     mutatedFiles,
   }

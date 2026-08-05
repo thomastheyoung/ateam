@@ -1,0 +1,348 @@
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import * as dbModule from '../../src/store/db.ts'
+import { openStore } from '../../src/store/db.ts'
+import { scanCorpus } from '../../src/corpus/normalize.ts'
+import { runScan, type ScanDeps, type ScanSink } from '../../src/app/scan.ts'
+import { READER_VERSION, buildArgsJson } from '../../src/app/reader-version.ts'
+import { silentLogger } from '../../src/domain/logging.ts'
+import { DEFAULT_CONCURRENCY, EXIT_OK, asLabelSetId } from '../../src/domain/index.ts'
+import type { ScanOptions } from '../../src/domain/corpus.ts'
+import { fixturePath } from '../helpers/fixtures.ts'
+import { makeTempDbPath, makeTempDir, withUnreadableDir, writeTempFileIn } from '../helpers/tmp.ts'
+import { readFileBytes } from '../../src/corpus/fs.ts'
+import { runLabel } from '../../src/cli/label.ts'
+
+/**
+ * Integration coverage for `label sample`'s CLI wiring: real SQLite, a real
+ * `--full` scan, and `runLabel` end to end through `writeArtifactFile`.
+ *
+ * `--full` matters specifically because it is what makes this suite's gate
+ * meaningful: under a DEFAULT scan, depth-3/5 files never reach `prompts` at
+ * all (only 1 of 3 files parses in `fixtures/corpus/nested-depths/` — see
+ * `corpus-cli.test.ts`'s "filesParsed < filesSeen" test), so a sampler with
+ * no depth filter would pass trivially, for the wrong reason. `--full`
+ * parses every depth, which is exactly the case spec:266 mandates for M0's
+ * report and exactly the case `SAMPLE_PROMPT_FILTER`'s `depth1Only: true`
+ * (src/label/sample.ts) exists to guard.
+ */
+
+const NESTED_ROOT = fixturePath('corpus', 'nested-depths')
+
+function fullScanOpts(root: string): ScanOptions {
+  return { root, parseSubagents: true, concurrency: DEFAULT_CONCURRENCY }
+}
+
+function depsFor(store: ReturnType<typeof openStore>, options: ScanOptions): ScanDeps {
+  const sink: ScanSink = {
+    ...store.ingest,
+    pruneMissingFiles: store.query.pruneMissingFiles.bind(store.query),
+  }
+  return {
+    sink,
+    source: scanCorpus,
+    readerVersion: READER_VERSION,
+    argsJson: buildArgsJson(options),
+    logger: silentLogger,
+  }
+}
+
+/** Builds a store at a fresh temp path, fully scanned over `root`. */
+async function buildFullyScannedStore(root: string): Promise<{ readonly dbPath: string }> {
+  const dbPath = makeTempDbPath('label-cli')
+  const store = openStore({ path: dbPath })
+  try {
+    const options = fullScanOpts(root)
+    await runScan(depsFor(store, options), options)
+  } finally {
+    store.close()
+  }
+  return { dbPath }
+}
+
+/**
+ * A hand-built corpus tree, distinct from `fixtures/corpus/nested-depths/`
+ * (frozen, not writable here) but reproducing exactly the property that
+ * fixture's own doc comment names: a depth-3 record that is indistinguishable
+ * from a real depth-1 human prompt by every field `humanOnly`/`finalPathOnly`
+ * read (same `promptSource: "typed"`, `origin.kind: "human"`, string content).
+ *
+ * `fixtures/corpus/nested-depths/` gives every file the SAME `sessionId`
+ * (`"s-depth"`) — correct for the schema-layer tests it was built for
+ * (`tests/integration/fixtures.test.ts`), which never touch the store, but
+ * fatal for a store round-trip: `loadSession`'s delete-then-reinsert is keyed
+ * on `session_id` (db.ts, `deleteSession.run(bundle.sessionId)`), so loading
+ * three bundles that all claim session `"s-depth"` deletes the first two
+ * bundles' prompts via `ON DELETE CASCADE` the moment the third loads — only
+ * the LAST-settled bundle's prompt ever survives into `prompts`, regardless
+ * of what `depth1Only` does. A real corpus never hits this: ADR-0003's
+ * session id is the transcript file's own basename, so a depth-1 session and
+ * its depth-3/5 subagent transcripts are, in the real world, different
+ * session ids by construction (see `tests/integration/store-ingest.test.ts`'s
+ * `s1`/`s1-sub-a`/`s1-sub-b`, which is the pattern this tree follows). This
+ * tree gives each depth its own session id for exactly that reason — without
+ * it, the tripwire assertion below would pass even with `depth1Only` deleted
+ * from `PromptFilter`, for a reason that has nothing to do with depth gating.
+ */
+function buildTripwireTree(): { readonly root: string } {
+  const root = makeTempDir('label-cli-tripwire')
+  const userRecord = (
+    sessionId: string,
+    uuid: string,
+    content: string,
+    isSidechain: boolean,
+  ): string =>
+    JSON.stringify({
+      type: 'user',
+      uuid,
+      parentUuid: null,
+      sessionId,
+      isSidechain,
+      timestamp: '2026-08-01T00:00:00.000Z',
+      cwd: '/home/fixture/proj',
+      promptSource: 'typed',
+      origin: { kind: 'human' },
+      message: { role: 'user', content },
+    })
+
+  writeTempFileIn(
+    root,
+    'proj/s-depth1.jsonl',
+    `${userRecord('s-depth1', '00000000-0000-4000-8000-000000001001', 'a real depth-1 human prompt', false)}\n`,
+  )
+  writeTempFileIn(
+    root,
+    'proj/s-depth1/subagents/agent-outer.jsonl',
+    `${userRecord('s-depth3', '00000000-0000-4000-8000-000000001002', 'TRIPWIRE-SUBAGENT-PROMPT', true)}\n`,
+  )
+  return { root }
+}
+
+function captureStdout(): { readonly text: () => string; readonly restore: () => void } {
+  const chunks: string[] = []
+  const spy = vi
+    .spyOn(process.stdout, 'write')
+    .mockImplementation((chunk: string | Uint8Array): boolean => {
+      chunks.push(String(chunk))
+      return true
+    })
+  return {
+    text: () => chunks.join(''),
+    restore: () => {
+      spy.mockRestore()
+    },
+  }
+}
+
+describe('label sample — CLI wiring (ateam-cim.35)', () => {
+  it('draws, writes --out, prints a label set id, and exits EXIT_OK', async () => {
+    const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+    const outPath = join(makeTempDir('label-cli-out'), 'sample.json')
+    const stdout = captureStdout()
+    try {
+      const code = runLabel(['sample', '--db', dbPath, '--n', '5', '--seed', '1', '--out', outPath])
+      expect(code).toBe(EXIT_OK)
+      expect(stdout.text()).toMatch(/label set id \d+/)
+      expect(stdout.text()).toContain(outPath)
+
+      const written = readFileBytes(outPath).toString('utf8')
+      const parsed = JSON.parse(written) as { items: readonly { text: string }[] }
+      expect(Array.isArray(parsed.items)).toBe(true)
+    } finally {
+      stdout.restore()
+    }
+  })
+
+  it('--no-store draws and writes without ever calling LabelApi.createSample or printing an id', async () => {
+    const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+    const outPath = join(makeTempDir('label-cli-out'), 'sample.json')
+    const stdout = captureStdout()
+    try {
+      const code = runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '3',
+        '--seed',
+        '2',
+        '--out',
+        outPath,
+        '--no-store',
+      ])
+      expect(code).toBe(EXIT_OK)
+      expect(stdout.text()).not.toMatch(/label set id/)
+      expect(readFileBytes(outPath).toString('utf8').length).toBeGreaterThan(0)
+    } finally {
+      stdout.restore()
+    }
+  })
+
+  it('two draws with the same --seed write byte-identical files, even though each is stored under a new label set id', async () => {
+    const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+    const outA = join(makeTempDir('label-cli-out'), 'a.json')
+    const outB = join(makeTempDir('label-cli-out'), 'b.json')
+    const stdout = captureStdout()
+    try {
+      const codeA = runLabel(['sample', '--db', dbPath, '--n', '4', '--seed', '99', '--out', outA])
+      const codeB = runLabel(['sample', '--db', dbPath, '--n', '4', '--seed', '99', '--out', outB])
+      expect(codeA).toBe(EXIT_OK)
+      expect(codeB).toBe(EXIT_OK)
+
+      const bytesA = readFileBytes(outA).toString('utf8')
+      const bytesB = readFileBytes(outB).toString('utf8')
+      expect(bytesA).toBe(bytesB)
+      expect(bytesA).not.toContain('"id"')
+    } finally {
+      stdout.restore()
+    }
+  })
+
+  /**
+   * THE GATE (task brief's acceptance test): under `--full`, a depth-3
+   * subagent transcript's record enters `prompts`, and it is indistinguishable
+   * from a real depth-1 human prompt by every field `humanOnly`/`finalPathOnly`
+   * read (`buildTripwireTree`'s doc comment explains why this tree, not the
+   * frozen `fixtures/corpus/nested-depths/`, is what proves this end to end
+   * through a real store). Through the full `label sample` CLI path, against a
+   * REAL `--full`-scanned SQLite store, the tripwire string must never appear
+   * in a drawn sample — proving `depth1Only: true` on `SAMPLE_PROMPT_FILTER`
+   * (src/label/sample.ts) and the `is_depth1` clause in `prompts()`
+   * (src/store/db.ts) both actually run.
+   */
+  it('TRIPWIRE-SUBAGENT-PROMPT never appears in a sample drawn from a --full scan', async () => {
+    const { root } = buildTripwireTree()
+    const { dbPath } = await buildFullyScannedStore(root)
+    const outPath = join(makeTempDir('label-cli-out'), 'tripwire.json')
+    const stdout = captureStdout()
+    try {
+      // n large enough to draw the whole small population, so absence here
+      // is not a coincidence of a small n missing the one tripwire record.
+      const code = runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '1000',
+        '--seed',
+        '1',
+        '--out',
+        outPath,
+      ])
+      expect(code).toBe(EXIT_OK)
+
+      const written = readFileBytes(outPath).toString('utf8')
+      expect(written).not.toContain('TRIPWIRE-SUBAGENT-PROMPT')
+
+      const parsed = JSON.parse(written) as { items: readonly { text: string }[] }
+      // The draw actually returned the depth-1 prompt — proving absence above
+      // is depth-gating, not the whole population coming back empty.
+      expect(parsed.items.length).toBeGreaterThan(0)
+      expect(parsed.items.some((item) => item.text === 'a real depth-1 human prompt')).toBe(true)
+    } finally {
+      stdout.restore()
+    }
+  })
+
+  /**
+   * Confirms the tripwire record really would pass `humanOnly`/`finalPathOnly`
+   * in isolation — otherwise the test above would trivially pass for the wrong
+   * reason (the filter rejecting it on some OTHER field, not depth gating).
+   * Same idiom as `tests/integration/fixtures.test.ts`'s identical check at
+   * the schema layer.
+   */
+  it('the tripwire record would pass humanOnly + finalPathOnly if depth1Only were dropped', async () => {
+    const { root } = buildTripwireTree()
+    const { dbPath } = await buildFullyScannedStore(root)
+    const store = openStore({ path: dbPath, readonly: true })
+    try {
+      const withoutDepthGate = store.query.prompts({ humanOnly: true, finalPathOnly: true })
+      expect(withoutDepthGate.some((p) => p.text === 'TRIPWIRE-SUBAGENT-PROMPT')).toBe(true)
+    } finally {
+      store.close()
+    }
+  })
+
+  /**
+   * THE REGRESSION TEST (task brief): an unwritable `--out` must leave the
+   * store with NO label set — proving `runLabel` writes the artifact BEFORE
+   * calling `result.persist()` (src/cli/label.ts's ORDER MATTERS comment).
+   * Before the fix, `runSampleDraw` persisted internally and THEN the CLI
+   * wrote `--out`; a failed write left an orphaned label set the operator was
+   * never told the id of. Making the `--out` directory unwritable (chmod
+   * 0o000, via `withUnreadableDir` — despite its name this denies write/
+   * execute too, not just read; confirmed empirically) forces `writeFileSync`
+   * inside `writeArtifactFile` to throw EACCES, synchronously, before
+   * `result.persist()` is ever reached.
+   */
+  it('an unwritable --out directory throws and leaves the store with NO label set recorded', async () => {
+    const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+    const outDir = makeTempDir('label-cli-unwritable-out')
+    const outPath = join(outDir, 'sample.json')
+
+    const ran = withUnreadableDir(outDir, () => {
+      expect(() =>
+        runLabel(['sample', '--db', dbPath, '--n', '5', '--seed', '1', '--out', outPath]),
+      ).toThrow()
+    })
+    if (!ran) return // root user / permission-bit-ignoring filesystem — nothing to test.
+
+    // The throw happened INSIDE writeArtifactFile, before any persist() call
+    // — confirmed here by checking the store recorded nothing. label set ids
+    // are assigned sequentially starting at 1 (LabelApi.createSample's doc
+    // comment), so if persist() had run even once, sampleItems(1) would be
+    // non-empty. `openStore` a SECOND time (rather than reusing a handle) so
+    // this reads back exactly what's on disk, not anything an in-memory
+    // handle might report.
+    const store = openStore({ path: dbPath, readonly: true })
+    try {
+      expect(store.labels.sampleItems(asLabelSetId(1))).toHaveLength(0)
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('label sample — usage errors exit before any store opens', () => {
+  it('an unknown label subcommand is EXIT_USAGE without calling openStore', () => {
+    const spy = vi.spyOn(dbModule, 'openStore')
+    try {
+      expect(() => runLabel(['not-a-subcommand'])).toThrow()
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a missing --n is EXIT_USAGE without calling openStore', () => {
+    const spy = vi.spyOn(dbModule, 'openStore')
+    try {
+      expect(() =>
+        runLabel(['sample', '--seed', '1', '--out', join(makeTempDir('label-cli-out'), 'x.json')]),
+      ).toThrow()
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a non-integer --seed is EXIT_USAGE without calling openStore', () => {
+    const spy = vi.spyOn(dbModule, 'openStore')
+    try {
+      expect(() =>
+        runLabel([
+          'sample',
+          '--n',
+          '5',
+          '--seed',
+          'not-a-number',
+          '--out',
+          join(makeTempDir('label-cli-out'), 'x.json'),
+        ]),
+      ).toThrow()
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

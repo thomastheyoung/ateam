@@ -164,6 +164,94 @@ describe('openStore', () => {
       store.close()
     })
 
+    it('filesParsedDepth1 counts only depth-1 parsed files, not nested ones (ateam-cim.36)', () => {
+      // A --full scan parses depth-1 AND nested (depth 3/5) files into the
+      // same store `loadSession` accepts a bundle for any depth. filesParsed
+      // (lifetime, all depths) and filesParsedDepth1 (lifetime, depth 1 only)
+      // must diverge here, or the new query is not actually depth-scoped —
+      // this is the case ateam-cim.36 exists to make computable, distinct
+      // from the "counts files SEEN and files PARSED" test above, which never
+      // exercises a depth split because it loads only one depth-1 file.
+      const store = openStore({ path: makeTempDbPath() })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+
+      const depth1File = makeFile({ path: '/p/s1.jsonl', depth: 1, kind: 'session' })
+      const nestedFileA = makeFile({
+        path: '/p/s1/subagents/a.jsonl',
+        depth: 3,
+        kind: 'subagent',
+      })
+      const nestedFileB = makeFile({
+        path: '/p/s1/subagents/a/subagents/b.jsonl',
+        depth: 5,
+        kind: 'subagent',
+      })
+      for (const file of [depth1File, nestedFileA, nestedFileB]) {
+        store.ingest.recordInventory(runId, file)
+      }
+
+      store.ingest.loadSession(
+        runId,
+        makeBundle(depth1File, {
+          sessionId: asSessionId('s1'),
+          records: [
+            {
+              uuid: asRecordUuid('u-depth1'),
+              parentUuid: null,
+              type: 'user',
+              timestamp: '2026-08-01T00:00:00.000Z',
+              isSidechain: false,
+              onFinalPath: true,
+            },
+          ],
+          prompts: [],
+          leafUuid: asRecordUuid('u-depth1'),
+        }),
+      )
+      store.ingest.loadSession(
+        runId,
+        makeBundle(nestedFileA, {
+          sessionId: asSessionId('s1-sub-a'),
+          records: [
+            {
+              uuid: asRecordUuid('u-nested-a'),
+              parentUuid: null,
+              type: 'user',
+              timestamp: '2026-08-01T00:00:00.000Z',
+              isSidechain: true,
+              onFinalPath: true,
+            },
+          ],
+          prompts: [],
+          leafUuid: asRecordUuid('u-nested-a'),
+        }),
+      )
+      store.ingest.loadSession(
+        runId,
+        makeBundle(nestedFileB, {
+          sessionId: asSessionId('s1-sub-b'),
+          records: [
+            {
+              uuid: asRecordUuid('u-nested-b'),
+              parentUuid: null,
+              type: 'user',
+              timestamp: '2026-08-01T00:00:00.000Z',
+              isSidechain: true,
+              onFinalPath: true,
+            },
+          ],
+          prompts: [],
+          leafUuid: asRecordUuid('u-nested-b'),
+        }),
+      )
+
+      const stats = store.query.corpusStats()
+      expect(stats.filesParsed).toBe(3)
+      expect(stats.filesParsedDepth1).toBe(1)
+
+      store.close()
+    })
+
     // Reuses ONE runId across both the initial load and the rescan — that is
     // deliberate, and it is exactly why this test structurally cannot see the
     // anomaly-idempotency bug (ateam-8sd): `recordAnomalies` was never called

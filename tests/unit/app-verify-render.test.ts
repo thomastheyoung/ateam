@@ -588,6 +588,59 @@ describe('renderVerify — run invalidity (requirement 2 ruling: text suppresses
     }
   })
 
+  it('JSON emits summary: null on an invalid run, never a populated object (ateam-cim.33)', () => {
+    // The defect this guards against: a consumer reading `summary.passed`
+    // sees a perfect score with `invalidity` one canonical-sorted key away
+    // (`checks` < `invalidity` < `ratesVersion` < `readerVersion` <
+    // `summary`). `checks`/`checkKinds` still carry the full per-check map —
+    // this test asserts BOTH the suppression and the non-suppression in the
+    // same report so neither half can regress unnoticed.
+    const report: VerifyReport = {
+      readerVersion: READER_VERSION,
+      ratesVersion: RATES_VERSION,
+      invalidity: [{ reason: 'empty-corpus', detail: 'independent walk saw 0 files under root' }],
+      checks: ALL_PASS_CHECKS,
+    }
+
+    const json = renderVerify(report, 'json')
+    const parsed = JSON.parse(json) as {
+      summary: unknown
+      checks: Record<string, unknown>
+      checkKinds: Record<string, unknown>
+    }
+
+    // null, explicitly present — not an omitted key (which JSON.parse would
+    // read back as `undefined`, indistinguishable from "forgot to compute").
+    expect('summary' in parsed).toBe(true)
+    expect(parsed.summary).toBeNull()
+
+    // checks/checkKinds are NOT suppressed by the same invalidity — the
+    // split this task's whole point is to draw.
+    expect(Object.keys(parsed.checks).sort()).toEqual(
+      (Object.keys(ALL_PASS_CHECKS) as CheckId[]).sort(),
+    )
+    expect(Object.keys(parsed.checkKinds).length).toBe(10)
+  })
+
+  it('JSON emits a populated summary object on a valid run, without a null in sight', () => {
+    // The other inhabitant: proves the null branch above is a real branch,
+    // not a permanently-taken one — a renderer that always emitted `null`
+    // would pass the invalid-run test above but must fail this one.
+    const report = allPassReport()
+    const json = renderVerify(report, 'json')
+    const parsed = JSON.parse(json) as {
+      summary: { passed: number; failed: number; uncomputable: number; independentPassed: number }
+    }
+
+    expect(parsed.summary).not.toBeNull()
+    expect(parsed.summary).toEqual({
+      passed: 10,
+      failed: 0,
+      uncomputable: 0,
+      independentPassed: 5,
+    })
+  })
+
   it('mutation check 7: rendering the check table under a non-empty invalidity must fail the suppression assertion', () => {
     // Verified manually: removing renderText's early `return lines.join('\n')`
     // inside the `if (report.invalidity.length > 0)` branch (letting

@@ -168,6 +168,30 @@ describe('runVerifyIndependent: depth derivation', () => {
     expect(result.tokenSums.input).toBe(4)
     expect(result.tokenSums.output).toBe(8)
   })
+
+  it('scopes depth1JsonParsedLines to depth-1 files while jsonParsedLines stays all-depth (ateam-cim.32)', () => {
+    // The fixture the brief calls for: depth 1, 3, and 5 files whose line
+    // counts genuinely DIFFER, so a fixture where the two counters happen to
+    // be equal cannot catch a scoping regression. Each of the three files
+    // has exactly 4 JSON lines (a note, a user record, one more record, and
+    // a last-prompt) — see each fixture file directly.
+    const deps = realDeps()
+    const root = fixturePath('corpus', 'nested-depths')
+    const result = runVerifyIndependent(deps, root)
+
+    // All-depth: 3 files x 4 lines each = 12. Asserted absolutely, not just
+    // relative to depth1JsonParsedLines, per bd memories on assert-absolute.
+    expect(result.jsonParsedLines).toBe(12)
+
+    // Depth-1 only: the s-depth.jsonl file alone = 4. Mutation-tested below
+    // (see task report): removing the `file.depth === 1` guard makes this
+    // equal jsonParsedLines (12), which must turn this assertion red.
+    expect(result.depth1JsonParsedLines).toBe(4)
+
+    // The two counters must actually differ on this fixture — the whole
+    // point of using nested-depths instead of a flat, depth-1-only corpus.
+    expect(result.depth1JsonParsedLines).not.toBe(result.jsonParsedLines)
+  })
 })
 
 describe('runVerifyIndependent: corrupt lines', () => {

@@ -497,32 +497,42 @@ const SCHEMA_REJECTION_RATE_BOUND = 0.001
  * numerator = `stats.anomalyCounts['schema-mismatch']`, denominator =
  * INDEPENDENT `jsonParsedLines`. Must be `< 0.001` (spec:347's "< 0.1%").
  *
- * THE `--full` GUARD. Verify's `jsonParsedLines` is a depth-1-SCOPED count
- * only when the independent walk actually only found depth-1 files worth
- * counting against — but `jsonParsedLines` on `VerifyIndependentResult` is
- * NOT depth-scoped at all; it counts every parsed line at every depth (see
- * `verify-independent.ts`'s own field doc: "Lines where JSON.parse
- * succeeded" with no depth qualifier). Production's `schema-mismatch` count,
- * by contrast, DOES depend on how deep production parsed: a default scan only
- * evaluates the schema against depth-1 files, `--full` evaluates it against
- * every depth. So the two sides silently change which population they cover
- * depending on how the ORIGINAL scan was invoked, and the piped stats JSON
- * carries no `--full` flag directly.
+ * THE `--full` GUARD, AND WHY IT IS BEING REPLACED. The numerator's
+ * population depends on how deep production parsed — a default scan evaluates
+ * the schema against depth-1 files only, `--full` against every depth — while
+ * `jsonParsedLines` is all-depth regardless. So the two sides silently cover
+ * different populations depending on how the ORIGINAL scan was invoked, and
+ * the piped stats JSON carried no signal to tell them apart.
  *
- * This module cannot detect `--full` from the stats JSON's fields alone
- * (`StatsPayload` carries no scan-options echo). The signal used here,
- * exactly as the task instructions propose: `stats.filesParsed >
- * depth1FileCount`, where `depth1FileCount` is verify's OWN independent count
- * of depth-1 `.jsonl` files (see `countDepth1Files` below) — a default scan
- * parses exactly the depth-1 files and no others, so `filesParsed` equal to
- * the independent depth-1 file count is the expected default-scan case, and
- * strictly greater means more depths were parsed than depth-1 alone, i.e.
- * `--full` (or an equivalent non-default invocation). When that signal fires,
- * this check returns `indeterminate` rather than compute a number whose
- * denominator population verify cannot vouch for — "you cannot detect --full
- * from the stats JSON directly" is taken at face value: this is an inference
- * from a SIDE EFFECT of `--full`, not a certainty, so the honest verdict when
- * it fires is "cannot check", never a wrong number dressed as a right one.
+ * The signal used below infers `--full` from a SIDE EFFECT: `stats.filesParsed
+ * > depth1FileCount`, where `depth1FileCount` is verify's own shallow walk
+ * (see `countDepth1Files`). It is wrong in both directions, which is why
+ * ateam-cim.32/.36 exist and why wave 2 replaces it:
+ *
+ *   - It ABSTAINS FOREVER after one `--full` scan. `stats.filesParsed` is a
+ *     LIFETIME count (`files.parsed` is never reset — store/db.ts's
+ *     `markFileParsed` says so deliberately), so once a `--full` run has set
+ *     the flag on nested files, every later default-mode scan still reports
+ *     the inflated number. spec:266 MANDATES a `--full` scan for M0's report,
+ *     so this is the common case, not the corner.
+ *   - It fires on DELETED FILES too. `depth1FileCount` is a count of what is
+ *     on disk NOW; deleting depth-1 files makes a lifetime `filesParsed`
+ *     exceed it with no `--full` scan anywhere in the store's history.
+ *   - It stays SILENT when a default scan has nested files present, leaving
+ *     an all-depth denominator under a depth-1 numerator — a rate biased LOW,
+ *     the direction that HIDES a real rejection problem (spec:347).
+ *
+ * The replacement asks a question the store can actually answer: not "which
+ * mode was the last scan?" (a store's contents are the union of every run's
+ * mode) but "has anything below depth 1 EVER been parsed into this store?" —
+ * `stats.filesParsed - stats.filesParsedDepth1`, both lifetime counts, paired
+ * with `independent.depth1JsonParsedLines` when that difference is zero. Both
+ * fields exist as of this commit; the wiring is wave 2's.
+ *
+ * Until then this check keeps the old guard and its `indeterminate` verdict:
+ * "cannot check" is still the honest answer when the denominator's population
+ * cannot be vouched for, and a wrong number dressed as a right one would be
+ * worse than an abstention.
  */
 function checkSchemaRejectionRate(ctx: CheckContext): CheckOutcome {
   if (ctx.stats.filesParsed > ctx.depth1FileCount) {

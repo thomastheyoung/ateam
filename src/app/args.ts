@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../domain/corpus.ts'
 import type { LogLevel } from '../domain/logging.ts'
+import type { SampleStrategy } from '../domain/labels.ts'
 import { UsageError } from './usage.ts'
 
 /**
@@ -194,6 +195,105 @@ export function parseStatsArgs(argv: readonly string[]): { readonly json: boolea
   const { values } = runParseArgs(argv, STATS_FLAG_SCHEMA)
 
   return { json: values.json ?? false }
+}
+
+/**
+ * `label sample`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment.
+ *
+ * `--n`, `--seed`, and `--out` are all REQUIRED: a sample drawn with an
+ * implicit size, an implicit seed, or written nowhere in particular is
+ * exactly the kind of silently-different-each-time artifact criterion 3
+ * exists to rule out. `--strategy` alone defaults, because 'uniform' is a
+ * real, named choice rather than an absence of one.
+ */
+export const SAMPLE_FLAG_SCHEMA = {
+  n: { type: 'string' },
+  seed: { type: 'string' },
+  out: { type: 'string' },
+  strategy: { type: 'string' },
+  'no-store': { type: 'boolean' },
+} as const
+
+/**
+ * The effective, validated options `label sample` runs with — everything this
+ * module can determine from argv alone, before any store opens or any bytes
+ * are written. `src/cli/label.ts` owns turning `out` into an actual file
+ * write and `noStore` into skipping `LabelApi.createSample`; this module only
+ * validates that the FLAGS are well-formed.
+ */
+export interface SampleOptions {
+  readonly n: number
+  readonly seed: number
+  readonly out: string
+  readonly strategy: SampleStrategy
+  readonly noStore: boolean
+}
+
+/**
+ * Parses a required, positive-integer flag the same way `parseScanArgs`
+ * parses `--concurrency`: `Number.parseInt` alone accepts "2.5" (truncates)
+ * and "-1" (a valid integer, not a valid count), so integer-ness and sign are
+ * both checked, and the `String(parsed) !== trimmed` round-trip catches
+ * anything `parseInt` would silently truncate ("3abc", "3.0") that the
+ * `Number.isInteger` check alone would not.
+ */
+function parsePositiveIntFlag(name: string, raw: string | undefined): number {
+  if (raw === undefined) throw new UsageError(`--${name} is required`)
+  const trimmed = raw.trim()
+  const parsed = Number.parseInt(trimmed, 10)
+  if (!Number.isInteger(parsed) || parsed <= 0 || String(parsed) !== trimmed) {
+    throw new UsageError(`--${name} must be a positive integer: ${raw}`)
+  }
+  return parsed
+}
+
+/**
+ * Parses `--seed`, which follows `createRng`'s domain (`label/random.ts`)
+ * rather than `parsePositiveIntFlag`'s: 0 is a valid seed (`splitmix32(0)` is
+ * well-defined), and the generator forces every seed through `>>> 0`, so the
+ * accepted range is `[0, 2^32)`, not "positive."
+ */
+function parseSeedFlag(raw: string | undefined): number {
+  if (raw === undefined) throw new UsageError('--seed is required')
+  const trimmed = raw.trim()
+  const parsed = Number.parseInt(trimmed, 10)
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed >= 2 ** 32 || String(parsed) !== trimmed) {
+    throw new UsageError(`--seed must be an integer in [0, 2^32): ${raw}`)
+  }
+  return parsed
+}
+
+function parseStrategyFlag(raw: string | undefined): SampleStrategy {
+  if (raw === undefined) return 'uniform'
+  if (raw === 'uniform' || raw === 'stratified') return raw
+  throw new UsageError(`--strategy must be one of uniform, stratified: ${raw}`)
+}
+
+/**
+ * Parses and validates `label sample` arguments.
+ *
+ * ALL validation happens here, before `src/cli/label.ts` opens a store —
+ * same discipline as `parseScanArgs`'s doc comment states for `corpus scan`.
+ * A malformed `--n`/`--seed`/`--strategy` must be exit 2 with nothing open to
+ * close, not a `FatalError` raised after a database file already exists on
+ * disk.
+ */
+export function parseSampleArgs(argv: readonly string[]): SampleOptions {
+  const { values } = runParseArgs(argv, SAMPLE_FLAG_SCHEMA)
+
+  const n = parsePositiveIntFlag('n', values.n)
+  const seed = parseSeedFlag(values.seed)
+  const strategy = parseStrategyFlag(values.strategy)
+
+  if (values.out === undefined) throw new UsageError('--out is required')
+
+  return {
+    n,
+    seed,
+    out: values.out,
+    strategy,
+    noStore: values['no-store'] ?? false,
+  }
 }
 
 const DEFAULT_DB_PATH = 'data/ateam.db'

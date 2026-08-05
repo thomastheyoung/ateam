@@ -24,6 +24,14 @@ const READER_VERSION = '1.2.3'
 const BASE_STATS: CorpusStats = {
   filesSeen: 2501,
   filesParsed: 597,
+  // Strictly less than filesParsed: BASE_STATS models a store that has, at
+  // some point, been scanned with --full — nested files were parsed in
+  // addition to depth-1 ones. Picked deliberately unequal to `filesParsed`
+  // so this file's default fixture exercises the nested case rather than
+  // the equal one (a fixture where the two always match cannot distinguish
+  // a correctly depth-scoped query from one that silently mirrors
+  // `filesParsed`).
+  filesParsedDepth1: 220,
   sessions: 597,
   projects: 40,
   totalUserRecords: 27831,
@@ -89,6 +97,7 @@ describe('admitStatsInput', () => {
     expect(result.stats.ratesVersion).toBe(RATES_VERSION)
     expect(result.stats.filesSeen).toBe(2501)
     expect(result.stats.filesParsed).toBe(597)
+    expect(result.stats.filesParsedDepth1).toBe(220)
     expect(result.stats.filesSeenToParsedRatio).toBeCloseTo(2501 / 597)
     expect(result.stats.sessions).toBe(597)
     expect(result.stats.projects).toBe(40)
@@ -251,6 +260,33 @@ describe('admitStatsInput', () => {
     expect(result.kind).toBe('invalid-body')
   })
 
+  // Same tightness, for `filesParsedDepth1` specifically — added alongside
+  // the field itself (ateam-cim.36) rather than assumed to inherit
+  // `NonNegativeInt`'s coverage from the field above.
+  it('rejects a negative filesParsedDepth1', () => {
+    const parsed = JSON.parse(realJson()) as Record<string, unknown>
+    const negative = JSON.stringify({ ...parsed, filesParsedDepth1: -1 })
+    const result = admitStatsInput(negative, READER_VERSION, RATES_VERSION)
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable: asserted !ok above')
+    expect(result.kind).toBe('invalid-body')
+  })
+
+  // The other pinned inhabitant: filesParsedDepth1 EQUAL to filesParsed (a
+  // store nothing below depth 1 has ever been parsed into). BASE_STATS above
+  // pins the nested (strictly-less) case; this pins the non-nested one, so
+  // neither case is left to accident.
+  it('admits filesParsedDepth1 equal to filesParsed for a depth-1-only store', () => {
+    const depth1Only: CorpusStats = { ...BASE_STATS, filesParsed: 597, filesParsedDepth1: 597 }
+    const result = admitStatsInput(realJson(depth1Only), READER_VERSION, RATES_VERSION)
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable: asserted ok above')
+    expect(result.stats.filesParsedDepth1).toBe(597)
+    expect(result.stats.filesParsedDepth1).toBe(result.stats.filesParsed)
+  })
+
   // Test 8: the brand proofs. Both directions are compile-time-only and
   // proven with `@ts-expect-error`, not `expect()` — a runtime assertion
   // cannot observe a type error, and these exist to prove the ERROR fires,
@@ -350,6 +386,8 @@ describe('admitStatsInput', () => {
       // its `stats.filesParsed === 0 ? null : ...`), so this is the real
       // producer's null, not one hand-written into a JSON literal.
       filesParsed: 0,
+      // A store that never scanned parsed nothing at any depth either.
+      filesParsedDepth1: 0,
       lastScanRunId: null,
       lastScanFinishedAt: null,
     }

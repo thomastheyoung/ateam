@@ -94,6 +94,40 @@ export interface CorpusStats {
    */
   readonly lastScanRunId: number | null
   readonly lastScanFinishedAt: string | null
+  /**
+   * `count(*) FROM files WHERE parsed = 1 AND depth = 1` — the depth-1 slice
+   * of `filesParsed` above, LIFETIME like it, not scoped to the latest run.
+   *
+   * Exists so a caller can answer "has anything below depth 1 EVER been
+   * parsed into this store", the question `filesParsed` alone cannot answer.
+   * `filesParsed` never resets (see `markFileParsed`, db.ts) and is a union
+   * over every scan a store has ever seen, so after even one `--full` scan —
+   * which spec:266 MANDATES for M0's first report — it stays pinned above
+   * the current depth-1 file count forever, on every scan after, including
+   * default-depth ones. A check that infers "was this store `--full`-loaded"
+   * from `filesParsed` alone (verify's check 7, `ateam-cim.36`) therefore
+   * abstains permanently past that point, on a store a later check might
+   * need to reason about correctly. Two LIFETIME counts subtract cleanly:
+   * `parsedNested = filesParsed - filesParsedDepth1` answers the real
+   * question regardless of how many scans, in which modes, produced the
+   * union — computed by the caller, not stored here, since it is derived
+   * and this interface does not carry derived fields.
+   *
+   * PRECONDITION THIS RELIES ON: `depth` is a pure function of `path` for a
+   * FIXED root (`pathDepth`, `src/corpus/walk.ts`), and `files.path` is
+   * UNIQUE (`0001_init.sql`), so a given row's `depth` cannot change while
+   * `--source` stays the same between scans. It CAN change if `--source`
+   * points at a different root into the SAME store — `ateam-cim.27`'s
+   * scenario — because the same relative path can sit at a different depth
+   * under a different root. This field is therefore sound for "has this
+   * store ever seen a nested file", NOT "regardless of run history": a
+   * store scanned under two different `--source` roots can have rows whose
+   * recorded `depth` reflects a root that is no longer the one in use.
+   *
+   * No migration: `files.depth INTEGER NOT NULL` has existed since
+   * `0001_init.sql`. This is a new query over an existing column, not DDL.
+   */
+  readonly filesParsedDepth1: number
 }
 
 export interface ModelUsage {
@@ -118,6 +152,21 @@ export interface BranchStats {
 export interface PromptFilter {
   readonly humanOnly?: boolean
   readonly finalPathOnly?: boolean
+  /**
+   * Restrict to depth-1 records only.
+   *
+   * Spec:264 ("Resolution"): "Prompt extraction never reads below depth 1."
+   * `is_depth1` is denormalized from `files.depth` at db.ts:461, and this
+   * field is the only way `PromptFilter` can express that restriction —
+   * before it existed, a caller that wanted "human, final-path, depth-1"
+   * prompts had no way to say the third clause, because nothing on this
+   * interface carried depth at all. `verify-independent.ts`'s own depth check
+   * runs against raw records for the same reason a checker built to catch
+   * production bugs cannot lean on production's query layer; this field is
+   * what lets an ordinary `QueryApi.prompts()` caller — `label sample`, for
+   * one — ask the same question without duplicating that predicate by hand.
+   */
+  readonly depth1Only?: boolean
   readonly projectDir?: string
   readonly since?: string
   readonly limit?: number

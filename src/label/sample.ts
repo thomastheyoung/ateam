@@ -180,8 +180,25 @@ export function drawSample(prompts: readonly Prompt[], spec: SampleSpec): Sample
  * Filter to hand `QueryApi.prompts()` for a draw. Not applied by this module
  * — kept here so the one true reading of "final-path human prompts only" has
  * a single named home rather than being reconstructed at each call site.
+ *
+ * `depth1Only: true` is not optional polish. Spec:264 restricts prompt
+ * extraction to depth 1, and under `--full` — which spec:266 mandates for
+ * M0's report — depth-3/5 subagent transcripts DO get parsed into `prompts`.
+ * `humanOnly`/`finalPathOnly` alone cannot exclude them: a depth-3/5 record
+ * can carry `promptSource: "typed"`, `origin.kind: "human"`, and string
+ * content indistinguishable from a real human prompt by every field those two
+ * clauses read (see `fixtures/corpus/nested-depths/.../agent-outer.jsonl`'s
+ * TRIPWIRE-SUBAGENT-PROMPT record, and `verify-independent.ts`'s identical
+ * depth check on the independent path). The sample's population must match
+ * check 2's depth-1 denominator — a sample drawn from a wider population than
+ * the rate it is meant to evaluate would silently include prompts no
+ * human-prompt-rate check ever counted.
  */
-export const SAMPLE_PROMPT_FILTER = { humanOnly: true, finalPathOnly: true } as const
+export const SAMPLE_PROMPT_FILTER = {
+  humanOnly: true,
+  finalPathOnly: true,
+  depth1Only: true,
+} as const
 
 /**
  * Draws directly from a store's `QueryApi`. Thin wrapper over `drawSample`

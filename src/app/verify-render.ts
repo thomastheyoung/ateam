@@ -503,12 +503,36 @@ function renderText(report: VerifyReport): string {
  * `stats.ts`'s `renderJson` does it, and the property this module's doc
  * comment calls the thing that "makes the artifact diffable as evidence."
  *
- * Unlike text, JSON NEVER suppresses the per-check table (see the
- * requirement-2 ruling above) — `checks` and `invalidity` are both always
- * present, in full. A `summary` object is included for parity with text's
- * summary line, computed identically but over ALL entries regardless of
- * `invalidity`, since a machine reader can decide for itself whether an
- * invalid run's summary is usable.
+ * `checks` and `checkKinds` are the RAW PER-CHECK MAP, and unlike text, JSON
+ * never suppresses it (see the requirement-2 ruling above): both are always
+ * present, in full, regardless of `invalidity`. The argument for that is
+ * specific to `checks` — a machine rebuilding a trend line across many verify
+ * runs should not have to special-case "invalidity was non-empty" into "no
+ * data was recorded that day," and `checks` is exactly the raw material such
+ * a process needs.
+ *
+ * `summary` does NOT get that argument, and is handled oppositely:
+ * `report.invalidity.length > 0` renders it as `null`, never a populated
+ * object. `summary` is not raw data — it is a DERIVED convenience this module
+ * computes on the machine reader's behalf, over data the run itself declared
+ * void. The same "0 === 0 is a legitimate exact match" property that makes
+ * six checks read `pass` against an empty corpus (see
+ * `RunInvalidityReason`'s `'empty-corpus'` doc comment, verify-types.ts) makes
+ * `summary.passed` alone, one JSON key away from `invalidity`, readable as "a
+ * perfect score" by any consumer that greps for `summary.passed` without
+ * first checking `invalidity.length`. Suppressing the derived convenience
+ * costs nothing a machine actually needs — `checks` still carries every
+ * verdict for a consumer willing to recompute the tally itself — and removes
+ * the one field shaped to be misread standalone.
+ *
+ * `null`, not an omitted key: this codebase's own convention
+ * (`verify-stats-input.ts`'s `lastScanRunId`/`lastScanFinishedAt`,
+ * `store/types.ts:70-73`'s `CorpusStats` doc comment) is that an omitted key
+ * reads back as `undefined` on parse, "a different, unintended thing" from an
+ * explicit `null` — and `canonicalJson`'s whole point is a byte-stable
+ * artifact, which an omitted-vs-present key would undermine by changing the
+ * SHAPE of the payload between valid and invalid runs, not just a value
+ * inside it.
  */
 function renderJson(report: VerifyReport): string {
   const summary = summarizeChecks(report, () => {
@@ -525,7 +549,10 @@ function renderJson(report: VerifyReport): string {
     checkKinds: Object.fromEntries(CHECK_SPECS.map((s) => [s.id, s.kind])) as Readonly<
       Record<CheckId, CheckKind>
     >,
-    summary,
+    // null, not the computed object, when the run is invalid — see this
+    // function's doc comment for why summary alone is suppressed and checks
+    // is not.
+    summary: report.invalidity.length > 0 ? null : summary,
   })
 }
 

@@ -4,6 +4,7 @@ import {
   type CheckId,
   type CheckKind,
   type CheckOutcome,
+  type RunInvalidity,
   type VerifyDeps,
 } from '../../src/app/verify-types.ts'
 import { silentLogger } from '../../src/domain/logging.ts'
@@ -174,6 +175,30 @@ describe('CHECK_SPECS: kind labelling is the honesty signal, not decoration', ()
         'token-sums',
       ]),
     )
+  })
+})
+
+describe('RunInvalidityReason: empty-corpus is a valid member (ateam-cim.33)', () => {
+  it('accepts "empty-corpus" as a RunInvalidity.reason literal', () => {
+    // Compile-time proof this member exists on the union at all — the type
+    // this test's own binding is annotated with rejects any string outside
+    // RunInvalidityReason, so a typo or a member that never landed would
+    // fail `tsc`, not just this runtime assertion.
+    const invalidity: RunInvalidity = {
+      reason: 'empty-corpus',
+      detail: 'independent walk saw 0 files under root',
+    }
+    expect(invalidity.reason).toBe('empty-corpus')
+  })
+
+  it('is a type error to spell it wrong', () => {
+    const invalidity: RunInvalidity = {
+      // @ts-expect-error -- 'empty-corpuss' is not a RunInvalidityReason; a
+      // typo or a since-renamed member must not typecheck.
+      reason: 'empty-corpuss',
+      detail: 'x',
+    }
+    expect(invalidity.detail).toBe('x')
   })
 })
 

@@ -79,6 +79,16 @@ export default tseslint.config(
     rules: { 'no-restricted-imports': 'off' },
   },
 
+  // The one module allowed to WRITE via node:fs — see its own doc comment for
+  // why this is the deliberate mirror image of the exemption above rather
+  // than a second hole in the same wall. `src/corpus/fs.ts` stays read-only;
+  // this is the separate choke point `label sample`'s `--out` write goes
+  // through, so the corpus read-only guarantee is untouched by it existing.
+  {
+    files: ['src/cli/artifact.ts'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
+
   // `corpus verify` must share no code with the path it checks.
   //
   // Spec correction 14 (docs/specs/m0-corpus-seed-fingerprint.md:487): reading
@@ -121,6 +131,35 @@ export default tseslint.config(
               ],
               message:
                 'corpus verify must share no code with the production path it checks (spec correction 14). Only corpus/fs.ts (OS facts, zero inference) and domain/ types are permitted.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // `src/app/**` returns bytes; I/O belongs to `src/cli/**` (app/sample.ts's
+  // doc comment). Barring the import mechanically, rather than trusting the
+  // convention, is the same move as the two exemptions above: a future
+  // `runSampleDraw` edit that "just writes the file here to save a step"
+  // becomes a lint error instead of a silent layering violation that only a
+  // code review would catch.
+  {
+    files: ['src/app/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
+              message:
+                'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+            {
+              group: ['**/cli/artifact.ts'],
+              message:
+                'src/app/** returns bytes; writing them is src/cli/**’s job. Return the serialized artifact and let the CLI call writeArtifactFile.',
             },
           ],
         },

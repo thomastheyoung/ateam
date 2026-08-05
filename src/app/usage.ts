@@ -26,6 +26,7 @@ export function usageText(): string {
     '  corpus scan [--source <path>] [--since <ISO date>] [--full]',
     '  corpus stats [--json]',
     '  corpus verify [--stats-json <file>] [--snapshot-b <file>] [--source <path>] [--json]',
+    '  label sample --n <count> --seed <int> --out <file> [--strategy <uniform|stratified>] [--no-store]',
   ].join('\n')
 }
 
@@ -73,5 +74,23 @@ export function verifyUsage(): string {
     '  --snapshot-b    A second corpus stats --json snapshot, for the double-scan-identity check.',
     '  --source        Corpus root for the independent pass. Defaults to ~/.claude/projects.',
     '  --json          Emit machine-readable JSON instead of a human-readable report.',
+  ].join('\n')
+}
+
+/**
+ * `label sample` usage.
+ *
+ * `--n`, `--seed`, and `--out` are all required — see `parseSampleArgs`'s doc
+ * comment (app/args.ts) for why none of the three may silently default.
+ */
+export function sampleUsage(): string {
+  return [
+    'usage: ateam label sample --n <count> --seed <int> --out <file> [--strategy <uniform|stratified>] [--no-store]',
+    '',
+    '  --n           Number of prompts to draw. Required, positive integer.',
+    '  --seed        RNG seed, an integer in [0, 2^32). Required.',
+    '  --out         Path to write the serialized sample artifact. Required.',
+    '  --strategy    uniform (default) or stratified (by project).',
+    '  --no-store    Do not record this draw as a label set in the store.',
   ].join('\n')
 }

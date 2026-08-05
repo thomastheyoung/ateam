@@ -9,6 +9,7 @@
 import { EXIT_FATAL, EXIT_USAGE, isFatalError } from '../domain/errors.ts'
 import { UsageError, usageText } from '../app/usage.ts'
 import { runCorpus } from './corpus.ts'
+import { runLabel } from './label.ts'
 
 const COMMANDS = ['corpus', 'label', 'fingerprint', 'report'] as const
 type Command = (typeof COMMANDS)[number]
@@ -39,6 +40,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   try {
     if (command === 'corpus') {
       return await runCorpus(rest)
+    }
+    if (command === 'label') {
+      return runLabel(rest)
     }
     process.stderr.write(`ateam: '${command}' is not implemented yet\n`)
     return EXIT_FATAL

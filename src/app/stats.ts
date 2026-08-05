@@ -393,6 +393,11 @@ function renderJson(
     lastScanFinishedAt: stats.lastScanFinishedAt,
     filesSeen: stats.filesSeen,
     filesParsed: stats.filesParsed,
+    // The depth-1 slice of `filesParsed` — see `CorpusStats.filesParsedDepth1`'s
+    // doc comment (src/store/types.ts) for what it answers and the
+    // fixed-`--source`-root precondition it relies on. Emitted unchanged,
+    // same posture as the check-8 fence fields above.
+    filesParsedDepth1: stats.filesParsedDepth1,
     filesSeenToParsedRatio: stats.filesParsed === 0 ? null : stats.filesSeen / stats.filesParsed,
     sessions: stats.sessions,
     projects: stats.projects,

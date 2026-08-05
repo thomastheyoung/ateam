@@ -169,6 +169,13 @@ const StatsBody = z.looseObject({
   lastScanFinishedAt: z.string().nullable(),
   filesSeen: NonNegativeInt,
   filesParsed: NonNegativeInt,
+  // Depth-1 slice of `filesParsed`, see `CorpusStats.filesParsedDepth1`'s doc
+  // comment (src/store/types.ts). Plain non-negative count, not `null`-able
+  // like the check-8 fence fields above — unlike "has a scan ever finished",
+  // "how many depth-1 files are parsed" is always a real number, 0 for a
+  // store nothing has been loaded into yet, so `NonNegativeInt` alone is
+  // correct and `.nullable()` would accept a state this field cannot be in.
+  filesParsedDepth1: NonNegativeInt,
   // `null` exactly when `filesParsed === 0` (renderJson's ternary) — a ratio
   // is undefined, not zero, when nothing was parsed, and coercing it to a
   // number here would hand check code a fake value it could not tell apart

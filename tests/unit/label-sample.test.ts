@@ -248,11 +248,15 @@ describe('drawSampleFromStore — the final-path human-only filter', () => {
     drawSampleFromStore(query, { n: 2, seed: 42, strategy: 'uniform' })
 
     expect(seen).toHaveLength(1)
-    expect(seen[0]).toEqual({ humanOnly: true, finalPathOnly: true })
+    expect(seen[0]).toEqual({ humanOnly: true, finalPathOnly: true, depth1Only: true })
   })
 
   it('exposes that same filter as a named constant', () => {
-    expect(SAMPLE_PROMPT_FILTER).toEqual({ humanOnly: true, finalPathOnly: true })
+    expect(SAMPLE_PROMPT_FILTER).toEqual({
+      humanOnly: true,
+      finalPathOnly: true,
+      depth1Only: true,
+    })
   })
 
   it('produces the same artifact as drawSample over the same prompts', () => {
