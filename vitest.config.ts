@@ -78,6 +78,32 @@ export default defineConfig({
         // gate into a passing one with nothing else to notice — and it was
         // covered only by the global 70% floor until this line.
         'src/app/verify-exit.ts': { lines: 90, branches: 90, functions: 90 },
+        // `label review`'s decision layer. Both files are here for the reason
+        // this block's opening comment gives — "a plausible wrong answer
+        // instead of a failure" — and the wrong answer is specific and
+        // measured. `review-io.ts` decides whether an exception means "the
+        // labeler pressed Ctrl-D" or something else; mistranslating a real I/O
+        // error into an abort ends a session early and looks like a clean
+        // exit. `review.ts` decides whether a partially-answered item is
+        // persisted; the design it replaced stored `notes: ":q"` into ground
+        // truth and then skipped that item forever on resume (bd ateam-cim.39,
+        // D1). Neither failure throws, and both land in the evaluation set
+        // every M1 score is measured against.
+        //
+        // Branches at 85, not 90, for the reason `verify.ts` and its siblings
+        // earn: the `instanceof` and `code ===` guards have unreachable
+        // defensive arms that a threshold could only be met by writing a test
+        // that cannot fail.
+        'src/app/review.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/app/review-io.ts': { lines: 90, branches: 85, functions: 90 },
+        // The subprocess choke point is deliberately NOT armed above the 70%
+        // floor, and the silence would otherwise read as an oversight. It sits
+        // in the same position as `corpus/fs.ts`: a thin wrapper over a Node
+        // built-in whose branches are OS outcomes (EPIPE, SIGTERM, ENOENT,
+        // maxBuffer overflow) reachable only by spawning real processes. Those
+        // paths are tested — see tests/integration/llm-subprocess.test.ts —
+        // but pinning a number here would push the next person toward
+        // simulating an OS rather than exercising one.
         'src/corpus/text.ts': { lines: 90, branches: 90, functions: 90 },
         'src/corpus/normalize.ts': { lines: 90, branches: 90, functions: 90 },
         // filter.ts was never created, and this entry is deliberately left

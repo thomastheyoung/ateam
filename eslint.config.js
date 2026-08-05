@@ -38,6 +38,18 @@ export default tseslint.config(
       // `patterns`, not `paths`: `paths` matches exact specifier strings, so it
       // caught `node:fs` and `node:fs/promises` while leaving the prefix-less
       // `fs` and `fs/promises` wide open. Both give a fully write-capable fs.
+      //
+      // `child_process` was, until this rule, entirely unrestricted — only
+      // `node:fs` (above) and `cli/artifact.ts` were ever grouped. That was an
+      // oversight, not a permission: `corpus/fs.ts`'s charter is that "a module
+      // that never imports `node:fs` cannot write, move, or delete anything,
+      // by construction rather than by discipline" (src/corpus/fs.ts:10-11).
+      // `execFile('rm', ['-rf', ...])` — or any shell invocation reachable from
+      // a module that touches corpus text — defeats that guarantee just as
+      // completely as a stray `writeFileSync` would, and does it through a
+      // door the fs restriction does not watch. Same `patterns`-not-`paths`
+      // reasoning as above: `paths` would catch `node:child_process` and leave
+      // the prefix-less `child_process` wide open.
       'no-restricted-imports': [
         'error',
         {
@@ -47,17 +59,33 @@ export default tseslint.config(
               message:
                 'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
             },
+            {
+              group: [
+                'child_process',
+                'child_process/*',
+                'node:child_process',
+                'node:child_process/*',
+              ],
+              message:
+                'Import from src/llm/subprocess.ts instead — the single choke point for spawning subprocesses.',
+            },
           ],
         },
       ],
 
       // `no-restricted-imports` does not see dynamic import, so the static
-      // form alone leaves `await import('node:fs')` open.
+      // form alone leaves `await import('node:fs')` (or `node:child_process`)
+      // open.
       'no-restricted-syntax': [
         'error',
         {
           selector: 'ImportExpression > Literal[value=/^(node:)?fs(\\/|$)/]',
           message: 'Dynamic import of fs is restricted. Import from src/corpus/fs.ts instead.',
+        },
+        {
+          selector: 'ImportExpression > Literal[value=/^(node:)?child_process(\\/|$)/]',
+          message:
+            'Dynamic import of child_process is restricted. Import from src/llm/subprocess.ts instead.',
         },
         {
           selector: "CallExpression[callee.name='createRequire']",
@@ -89,6 +117,47 @@ export default tseslint.config(
     rules: { 'no-restricted-imports': 'off' },
   },
 
+  // The one module allowed to import node:child_process — see its own doc
+  // comment for the MECHANICAL/CONVENTIONAL split. Turning the whole rule off
+  // (rather than narrowing the pattern list) matches the strength of the two
+  // exemptions above, and is the same trade: nothing stops this file from also
+  // importing node:fs but the reviewer reading its charter comment.
+  {
+    files: ['src/llm/subprocess.ts'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
+
+  // `privacy-guard.test.ts` spawns the guard the way the pre-commit hook does.
+  //
+  // Named by exact path, and NOT as a blanket `tests/**`, for the reason the
+  // node:fs block gives a few lines down: a blanket exemption would remove the
+  // guard exactly where a test could spawn something against the real corpus.
+  // The restriction above stays in force for every other test file.
+  //
+  // The subprocess is the point rather than an implementation detail. The
+  // guard runs as `node scripts/privacy-guard.mjs <paths>` from lefthook, and
+  // its exit code IS its verdict; importing the module in-process would test
+  // different code than the hook executes, which for the one failure in M0
+  // with no undo is not a trade worth making. Scoped to `no-restricted-imports`
+  // alone, so node:fs stays barred here.
+  {
+    files: ['tests/integration/privacy-guard.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
+              message:
+                'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
   // `corpus verify` must share no code with the path it checks.
   //
   // Spec correction 14 (docs/specs/m0-corpus-seed-fingerprint.md:487): reading
@@ -111,6 +180,16 @@ export default tseslint.config(
   {
     files: ['src/app/verify*.ts'],
     rules: {
+      // A per-file `no-restricted-imports` REPLACES the base rule rather than
+      // adding to it, so every pattern the base config sets must be repeated
+      // here or it is silently switched off for these files. That is not a
+      // theoretical hazard: the `child_process` group below was missing from
+      // this block and the one under it when the restriction was added, which
+      // left `src/app/**` — the layer that will call the classifier — able to
+      // spawn anything, while `pnpm lint` stayed green and the guard's own
+      // test passed. Verified by probe: an `execFile` import lints clean in
+      // `src/corpus/` (caught) but not in `src/app/` (missed). Anything added
+      // to the base `patterns` list must be mirrored into both blocks.
       'no-restricted-imports': [
         'error',
         {
@@ -119,6 +198,16 @@ export default tseslint.config(
               group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
               message:
                 'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+            {
+              group: [
+                'child_process',
+                'child_process/*',
+                'node:child_process',
+                'node:child_process/*',
+              ],
+              message:
+                'Import from src/llm/subprocess.ts instead — the single choke point for spawning subprocesses.',
             },
             {
               group: [
@@ -155,6 +244,16 @@ export default tseslint.config(
               group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
               message:
                 'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+            {
+              group: [
+                'child_process',
+                'child_process/*',
+                'node:child_process',
+                'node:child_process/*',
+              ],
+              message:
+                'Import from src/llm/subprocess.ts instead — the single choke point for spawning subprocesses.',
             },
             {
               group: ['**/cli/artifact.ts'],
