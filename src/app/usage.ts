@@ -32,6 +32,8 @@ export function usageText(): string {
     '  label report --label-set <id> [--in <file>] [--json]',
     '  label spotcheck draw --seed <int> --out <file> [--n-per-side <n>]',
     '  label spotcheck score --in <file> --answers <file> [--json]',
+    '  fingerprint extract [--as-of <ISO date>]',
+    '  report first-run [--blind] [--verify-refs] [--out <path>] [--json]',
   ].join('\n')
 }
 
@@ -196,5 +198,44 @@ export function spotcheckScoreUsage(): string {
     '  --answers    Path to the judged answers file. Required. Refused if any item',
     '               still has human: null.',
     '  --json       Emit machine-readable JSON instead of a human-readable report.',
+  ].join('\n')
+}
+
+/**
+ * `fingerprint extract` usage.
+ *
+ * "Run extraction, write a new CoW revision. Never overwrites." is the
+ * spec's own wording (docs/specs/m0-corpus-seed-fingerprint.md:86-88) —
+ * quoted rather than paraphrased so this line and the spec cannot drift
+ * apart on what the command promises.
+ */
+export function fingerprintExtractUsage(): string {
+  return [
+    'usage: ateam fingerprint extract [--as-of <ISO date>]',
+    '',
+    '  Run extraction, write a new CoW revision. Never overwrites.',
+    '',
+    '  --as-of   Only consider prompts at or before this ISO date. Defaults to now.',
+  ].join('\n')
+}
+
+/**
+ * `report first-run` usage.
+ *
+ * Named `firstRunUsage`, not folded into `reportUsage` — that name is
+ * already taken by `label report` above, and `src/app/report.ts` is that
+ * command's module. Two distinct commands sharing one label would make
+ * "report" ambiguous in exactly the place a reader needs it disambiguated.
+ */
+export function firstRunUsage(): string {
+  return [
+    'usage: ateam report first-run [--blind] [--verify-refs] [--out <path>] [--json]',
+    '',
+    '  --blind         Withhold evidence quotes, session ids, and falsifiedBy —',
+    '                  the format the human scorer reads cold.',
+    '  --verify-refs   Verify every emitted evidence ref against the source prompt',
+    '                  text before rendering.',
+    '  --out           Path to write the rendered artifact. Defaults to stdout.',
+    '  --json          Emit machine-readable JSON instead of a human-readable report.',
   ].join('\n')
 }

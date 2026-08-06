@@ -10,6 +10,8 @@ import { EXIT_FATAL, EXIT_USAGE, isFatalError } from '../domain/errors.ts'
 import { UsageError, usageText } from '../app/usage.ts'
 import { runCorpus } from './corpus.ts'
 import { runLabel } from './label.ts'
+import { runFingerprint } from './fingerprint.ts'
+import { runReport } from './first-run.ts'
 
 const COMMANDS = ['corpus', 'label', 'fingerprint', 'report'] as const
 type Command = (typeof COMMANDS)[number]
@@ -38,14 +40,26 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 
   try {
-    if (command === 'corpus') {
-      return await runCorpus(rest)
+    switch (command) {
+      case 'corpus':
+        return await runCorpus(rest)
+      case 'label':
+        return await runLabel(rest)
+      case 'fingerprint':
+        return await runFingerprint(rest)
+      case 'report':
+        return await runReport(rest)
+      default: {
+        // `isCommand` has already narrowed `command` to `Command`, and every
+        // member of `COMMANDS` has its own `case` above — so this is
+        // unreachable, not a fallback. Typed as `never` so adding a fifth
+        // command to `COMMANDS` without adding its `case` here is a compile
+        // error, not a command that silently falls through to "not
+        // implemented yet".
+        const exhaustive: never = command
+        throw new Error(`Unhandled command: ${String(exhaustive)}`)
+      }
     }
-    if (command === 'label') {
-      return await runLabel(rest)
-    }
-    process.stderr.write(`ateam: '${command}' is not implemented yet\n`)
-    return EXIT_FATAL
   } catch (error) {
     if (error instanceof UsageError) {
       process.stderr.write(`${error.message}\n`)

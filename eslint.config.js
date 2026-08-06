@@ -224,7 +224,11 @@ export default tseslint.config(
       // spawn anything, while `pnpm lint` stayed green and the guard's own
       // test passed. Verified by probe: an `execFile` import lints clean in
       // `src/corpus/` (caught) but not in `src/app/` (missed). Anything added
-      // to the base `patterns` list must be mirrored into both blocks.
+      // to the base `patterns` list must be mirrored into EVERY block that
+      // redeclares the rule — four of them now, not the two this sentence
+      // originally counted. That obligation is hand-maintained and has been
+      // paid for in comments three times; hoisting the shared groups into
+      // one const would remove it instead (ateam-cim.56).
       'no-restricted-imports': [
         'error',
         {
@@ -255,6 +259,93 @@ export default tseslint.config(
               ],
               message:
                 'corpus verify must share no code with the production path it checks (spec correction 14). Only corpus/fs.ts (OS facts, zero inference) and domain/ types are permitted.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // `src/fingerprint/**` is pure extractor logic: prompts in, claims out —
+  // no store, no fs, no subprocess. The zone exists to make that a build-time
+  // fact rather than a convention the next agent has to remember while under
+  // deadline pressure to "just read the DB directly, it's faster".
+  //
+  // The charter also forbids reading a clock, and this rule CANNOT enforce
+  // that — see the note at the end of this comment. Stated up front so the
+  // list is never mistaken for the whole charter.
+  //
+  // Per-file `no-restricted-imports` REPLACES the base rule rather than
+  // merging with it — same hazard `src/app/verify*.ts`'s block above already
+  // paid for (see that comment: the `child_process` group went missing from
+  // both blocks when the restriction was added, and `pnpm lint` stayed green
+  // while `src/app/**` could spawn anything). So the `fs` and `child_process`
+  // groups are repeated here verbatim rather than assumed inherited.
+  // Anything added to the base `patterns` list must be mirrored into every
+  // block that redeclares it, this one included.
+  //
+  // THE MESSAGES BELOW DELIBERATELY DIVERGE FROM EVERY OTHER ZONE, and that
+  // divergence is the whole point. Elsewhere `corpus/fs.ts` and
+  // `llm/subprocess.ts` are the SANCTIONED DOORS — the base rule bans
+  // `node:fs` precisely to funnel callers through them. Here they are the I/O
+  // being excluded, so a message reading "import from src/corpus/fs.ts
+  // instead" would instruct the next agent to do the exact thing this zone
+  // forbids, and lint would agree with it. Banning `node:fs` while leaving
+  // `corpus/fs.ts` reachable is not a weaker guard, it is a guard that reads
+  // as satisfied while filesystem access sits one import away — the same
+  // escape the `verify*.ts` comment records, moved one level up the graph.
+  // Caught by probing what the zone CLAIMS ("no fs, no subprocess") rather
+  // than only what it lists; a probe of the four listed specifiers passed
+  // while this file linted clean:
+  //     import { readFileBytes } from '../corpus/fs.ts'
+  //     import { runCommand } from '../llm/subprocess.ts'
+  //
+  // `**/llm/**` is banned on its own merits too, not merely as subprocess's
+  // parent: an extractor that calls a classifier is non-deterministic, so it
+  // could not be tested against hand-built literals even if it never spawned
+  // anything. The LLM-backed extractors are a separate, later category.
+  //
+  // NOT banned, deliberately: `**/corpus/**` as a whole. `corpus/text.ts` and
+  // `corpus/normalize.ts` are pure text logic an extractor may legitimately
+  // reuse (`promptSha256`, the extractText join rule), and re-deriving them
+  // would fork the human-prompt filter — the one thing `corpus/text.ts`'s own
+  // doc comment says must live in one place. Only `corpus/fs.ts` is excluded,
+  // by exact path. `src/domain/**` is unaffected either way: it imports
+  // nothing outside itself, and `src/domain/corpus.ts` is a domain type
+  // module that no `**/corpus/**` glob matches.
+  //
+  // NOT ENFORCED HERE, stated so the list is not mistaken for complete:
+  // `Date.now()`, `new Date()` and `Math.random()` are globals, not imports,
+  // so no import rule can see them. Determinism is instead pinned by test
+  // (extract twice, canonical bytes equal) and by `asOf` being a parameter
+  // threaded from `--as-of` at the `src/app/` seam. See ateam-cim.55.
+  {
+    files: ['src/fingerprint/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fs', 'fs/*', 'node:fs', 'node:fs/*', '**/corpus/fs.ts'],
+              message:
+                'src/fingerprint/** is pure: prompts in, claims out. Unlike every other zone, corpus/fs.ts is NOT the sanctioned door here — it IS the filesystem access this zone excludes. Take the bytes as an argument; the I/O seam lives in src/app/.',
+            },
+            {
+              group: [
+                'child_process',
+                'child_process/*',
+                'node:child_process',
+                'node:child_process/*',
+                '**/llm/**',
+              ],
+              message:
+                'src/fingerprint/** is pure and deterministic, so it neither spawns processes nor calls a classifier. llm/subprocess.ts is NOT the sanctioned door here — it IS the subprocess access this zone excludes.',
+            },
+            {
+              group: ['**/store/**', 'better-sqlite3', '**/cli/**'],
+              message:
+                'src/fingerprint/** modules are pure functions over Prompt values: prompts in, claims out, testable against hand-built literals with no store running. The store I/O seam lives in src/app/ — reach for a database here and the module can no longer be tested that way.',
             },
           ],
         },
