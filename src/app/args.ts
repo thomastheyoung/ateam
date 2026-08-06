@@ -785,3 +785,79 @@ export function parseCliFlags(argv: readonly string[]): {
     logLevel: rawLevel ?? 'info',
   }
 }
+
+/**
+ * `report first-run`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
+ * comment.
+ *
+ * FLAGS THAT MUST NOT EXIST, per the `--band` precedent above
+ * (`REPORT_FLAG_SCHEMA`'s doc comment) — each one would let an operator route
+ * around a pre-committed part of the scoring protocol:
+ *
+ *   - `--revision <id>`: would let a better-scoring SUPERSEDED revision
+ *     masquerade as "the first run". Input is always `RevisionStore.head()`.
+ *   - `--categories <list>`: dropping a category is protocol bucket (c)
+ *     (report-scoring.md:88) and requires an ADR, not a flag — a filter here
+ *     would be a gate-renegotiation device disguised as an operator
+ *     convenience.
+ *   - `--in` / `--claims-file`: input is the store, never a file — there is
+ *     no path a "first run" report can validly be read from except the head
+ *     revision.
+ *   - `--decoy-seed`: a flag whose honest value cannot exist yet. Decoys are
+ *     deferred to H3 (protocol amendment 1); `ScorableReport.decoySeed` is not
+ *     constructed at H2 at all (RULING 1, `app/first-run.ts`'s doc comment).
+ */
+export const FIRST_RUN_FLAG_SCHEMA = {
+  blind: { type: 'boolean' },
+  'verify-refs': { type: 'boolean' },
+  out: { type: 'string' },
+  json: { type: 'boolean' },
+} as const
+
+/**
+ * The effective, validated options `report first-run` runs with.
+ *
+ * `out` stays `string | undefined` rather than defaulting to stdout here —
+ * `src/cli/first-run.ts` decides between `process.stdout.write` and
+ * `writeArtifactFile` from the presence of this field, the same split
+ * `SampleDrawOptions`/`SampleMeta` observes between "what was requested" and
+ * "how the CLI executes it".
+ */
+export interface FirstRunOptions {
+  readonly blind: boolean
+  readonly verifyRefs: boolean
+  readonly out: string | undefined
+  readonly json: boolean
+}
+
+/**
+ * Parses and validates `report first-run` arguments.
+ *
+ * ALL validation happens here, before `src/cli/first-run.ts` opens a store —
+ * same discipline as every other `parse*Args` function in this file.
+ *
+ * `--json` with `--out` is a `UsageError`: the artifact `report score` (H3)
+ * parses is the checkbox sheet (`first-run-render.ts`'s `VERDICTS`/
+ * `checkboxLine` grammar), and JSON sitting where a scoring sheet belongs is
+ * a trap for that parser and for the human expected to hand-check boxes in
+ * it. `--json` to stdout (piped, inspected, diffed) is fine; `--json --out`
+ * is refused before any store opens, per RULING on flags that must not exist.
+ */
+export function parseFirstRunArgs(argv: readonly string[]): FirstRunOptions {
+  const { values } = runParseArgs(argv, FIRST_RUN_FLAG_SCHEMA)
+
+  const json = values.json ?? false
+  if (json && values.out !== undefined) {
+    throw new UsageError(
+      '--json with --out is not allowed: --out writes the checkbox scoring sheet ' +
+        '`report score` (H3) parses, and JSON there would be unparsable by it.',
+    )
+  }
+
+  return {
+    blind: values.blind ?? false,
+    verifyRefs: values['verify-refs'] ?? false,
+    out: values.out,
+    json,
+  }
+}

@@ -239,6 +239,32 @@ export default defineConfig({
         // quarantine.ts's entry gives.
         'src/fingerprint/boilerplate.ts': { lines: 100, branches: 100, functions: 100 },
         'src/fingerprint/quarantine.ts': { lines: 100, branches: 95, functions: 100 },
+        // `report first-run`'s three app-layer modules (ateam-x7i): claim
+        // validation/blind projection/ref verification, the pure renderer,
+        // and the exit-code mapping. Same "plausible wrong answer, not a
+        // crash" argument this block's opening comment gates on, sharpened
+        // by a PE mutation review that found 5 survivors against an
+        // UNARMED 100%-covered suite before these tests existed: a blind
+        // sheet silently missing its checkbox block, `--verify-refs`
+        // reaching `EXIT_OK` with `refs verified: yes` printed despite never
+        // running, and the run-invalidity ordering guard (RULING 6) having
+        // zero integration coverage were all invisible to a green suite.
+        // Every one of those mutants now has a dedicated killing test.
+        //
+        // Armed at 90/90/90 rather than the 100% this suite currently
+        // measures, per this block's own "measure, then arm" discipline —
+        // 100% is the number 5 mutants survived, so it is not itself
+        // evidence of a sound suite, and pinning below the freshly-measured
+        // ceiling leaves room for a legitimately unreachable defensive
+        // branch (the `noUncheckedIndexedAccess`-forced pattern several
+        // entries above document) without immediately re-opening this
+        // comment. Measured directly against this codebase after the C1-C4/
+        // N1/N3/N4 fixes landed: first-run.ts 100/100/100/100,
+        // first-run-render.ts 100/100/100/100, first-run-exit.ts
+        // 100/100/100/100 (stmts/branch/func/lines).
+        'src/app/first-run.ts': { lines: 90, branches: 90, functions: 90 },
+        'src/app/first-run-render.ts': { lines: 90, branches: 90, functions: 90 },
+        'src/app/first-run-exit.ts': { lines: 90, branches: 90, functions: 90 },
         lines: 70,
         branches: 70,
         functions: 70,

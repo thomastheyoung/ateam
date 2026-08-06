@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -113,6 +114,16 @@ export function writeTempFileIn(
 export function makeDirAt(path: string): string {
   mkdirSync(path, { recursive: true })
   return path
+}
+
+/**
+ * Reads a file a test itself wrote under a temp root — e.g. a CLI's `--out`
+ * artifact. Routed through this module for the same reason every other
+ * temp-tree helper here is: `node:fs` stays restricted in ordinary test
+ * files, and this is the one file allowed to import it.
+ */
+export function readTempFile(path: string): string {
+  return readFileSync(path, 'utf8')
 }
 
 /**

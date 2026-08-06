@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { buildArgsJson } from '../../src/app/reader-version.ts'
 import {
   DEFAULT_MACHINE_RUN_OUT,
+  FIRST_RUN_FLAG_SCHEMA,
   MACHINE_PASS_FLAG_SCHEMA,
   parseCliFlags,
+  parseFirstRunArgs,
   parseMachinePassArgs,
   parseReviewArgs,
   parseSampleArgs,
@@ -723,6 +725,62 @@ describe('MACHINE_PASS_FLAG_SCHEMA', () => {
   it('declares exactly the six flags parseMachinePassArgs validates', () => {
     expect(Object.keys(MACHINE_PASS_FLAG_SCHEMA).sort()).toEqual(
       ['in', 'label-set', 'transport', 'model', 'out', 'dry-run'].sort(),
+    )
+  })
+})
+
+describe('parseFirstRunArgs — defaults', () => {
+  it('every flag defaults to false/undefined when none are passed', () => {
+    const options = parseFirstRunArgs([])
+    expect(options).toEqual({ blind: false, verifyRefs: false, out: undefined, json: false })
+  })
+})
+
+describe('parseFirstRunArgs — --blind', () => {
+  it('is true when passed', () => {
+    expect(parseFirstRunArgs(['--blind']).blind).toBe(true)
+  })
+})
+
+describe('parseFirstRunArgs — --verify-refs', () => {
+  it('is true when passed', () => {
+    expect(parseFirstRunArgs(['--verify-refs']).verifyRefs).toBe(true)
+  })
+})
+
+describe('parseFirstRunArgs — --json with --out', () => {
+  it('throws UsageError — the checkbox sheet --out writes must never be JSON', () => {
+    expect(() => parseFirstRunArgs(['--json', '--out', '/tmp/x.txt'])).toThrow(UsageError)
+  })
+
+  it('--json alone (no --out) is fine', () => {
+    expect(parseFirstRunArgs(['--json']).json).toBe(true)
+  })
+
+  it('--out alone (no --json) is fine', () => {
+    expect(parseFirstRunArgs(['--out', '/tmp/x.txt']).out).toBe('/tmp/x.txt')
+  })
+})
+
+describe('parseFirstRunArgs — unknown flags', () => {
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseFirstRunArgs(['--unknown-flag'])).toThrow(UsageError)
+  })
+})
+
+/**
+ * N4 (planning review): the sibling pattern every other `*_FLAG_SCHEMA` in
+ * this file follows. RULING 5's "flags that must not exist" (`--revision`,
+ * `--categories`, `--in`, `--decoy-seed`) is otherwise only documentary — a
+ * future `--revision <id>` added to the schema would compile, lint, and ship
+ * silently. This assertion makes the constraint mechanical: any flag added
+ * or removed from `FIRST_RUN_FLAG_SCHEMA` fails this test until the sorted
+ * list is updated deliberately.
+ */
+describe('FIRST_RUN_FLAG_SCHEMA', () => {
+  it('declares exactly the four flags parseFirstRunArgs validates — no --revision, --categories, --in, or --decoy-seed', () => {
+    expect(Object.keys(FIRST_RUN_FLAG_SCHEMA).sort()).toEqual(
+      ['blind', 'json', 'out', 'verify-refs'].sort(),
     )
   })
 })
