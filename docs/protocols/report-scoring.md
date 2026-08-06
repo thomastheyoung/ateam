@@ -95,7 +95,7 @@ Without this table pre-committed, a 55%-true result becomes either a demoralisin
 
 Criterion 6 fails at human-read time, at the very end, after all engineering is "done". That is the worst possible place to discover the claim format is wrong.
 
-So it is exercised early: as soon as the `standing-preferences` extractor works — **before** the LLM-heavy extractors exist — render a mini-report of that one category and run this entire protocol on its ~10 claims, decoys included.
+So it is exercised early: as soon as the `standing-preferences` extractor works — **before** the LLM-heavy extractors exist — render a mini-report of that one category and run this entire protocol on its ~10 claims. **Without decoys — see amendment 1.**
 
 `standing-preferences` is the most falsifiable category (every claim is a count over a date range across named projects). If it scores badly, the claim constraints get tightened before the pattern is replicated across five more extractors. Cost: an afternoon. Value: the difference between one prompt-tuning cycle and six.
 
@@ -104,3 +104,22 @@ So it is exercised early: as soon as the `standing-preferences` extractor works 
 > **Gate thresholds and definitions may only change in a commit that predates the measurement they gate.**
 
 One person is author, labeler, and judge of criteria 2, 4, and 6. The pressure to reinterpret a near-miss is structural, not a character flaw, and it is best handled by making the reinterpretation mechanically visible: a threshold changed after a measurement shows up in `git log` as exactly what it is.
+
+## Amendments
+
+Changes to this protocol after its 2026-08-03 commit. Each one records what changed, why, and — because the standing rule is the reason this section exists — that it predates the measurement it affects.
+
+### Amendment 1 — H2 runs without decoys (2026-08-06)
+
+**What changed.** "Shift it left" required the H2 pilot to run "this entire protocol on its ~10 claims, decoys included". Decoy injection is deferred to H3; H2 runs the blind pass, the open pass, and the verdict definitions, but with no seeded perturbations.
+
+**Why.** Decoy design is the expensive half of the scoring apparatus — a sealed manifest of 4–6 reproducible perturbations (counts halved, projects swapped, polarity flipped) excluded from the 70/15 math. Building it before H2 pushes the first human signal about claim quality a day or more later, and H2's purpose is to reach that signal early enough to retune before the pattern is copied into five more extractors.
+
+**What this costs, stated plainly.** The two halves of the horoscope problem are the extractor and the reader. Decoys are the only instrument that tests the second one. Without them:
+
+- A **bad** H2 score is fully informative. The claim constraints are wrong and get tightened — which is the entire reason the pilot exists.
+- A **good** H2 score is **not** evidence that criterion 6 is on track, and must never be reported as such. An unmeasured reader agreeing with plausible claims produces the same score as a sound instrument reading sound claims. H2 may be used to tighten constraints, never to declare the gate likely to pass.
+
+**Unchanged.** H3 (`ateam-10r`) still requires the full decoy manifest, and the void rule stands: if a perturbed-count decoy is marked "true", the gate result is void regardless of percentage. Criterion 6's actual gate is scored once, at H3, with the instrument check intact.
+
+**Ordering.** Committed before `ateam-3a1` (the `standing-preferences` extractor) lands and therefore before any claim has been rendered or scored. The measurement this affects has not been taken.
