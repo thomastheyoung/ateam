@@ -371,11 +371,14 @@ export function parseReviewArgs(argv: readonly string[]): ReviewCliOptions {
  * default choice rather than an absence of one — same reasoning as
  * `--strategy` in `SAMPLE_FLAG_SCHEMA`. `--dry-run` defaults to false.
  *
- * NO `--inspect-payload` flag. It would route to `dryRunClassify`, which
- * `console.log`s every prompt's full text (`client.ts:110`) and makes 201
- * real `countTokens` calls because `checkCacheMinimum` (`client.ts:289-298`)
- * runs BEFORE the dryRun branch — defects filed as `ateam-cim.44`. Shipping a
- * flag whose only behavior is to invoke a known-broken path is not elegance.
+ * NO `--inspect-payload` flag. `runMachinePass`'s local `--dry-run` arm
+ * already answers the question one would ask — it reports item count, source
+ * path, sample digest, requested model and estimated cost, without touching a
+ * classifier at all. A flag that additionally spawned one just to print a
+ * payload would duplicate an answer this command already gives rather than
+ * add one, and the payload itself is reviewable without any flag: it is
+ * exactly the bytes of `--in`, which is what spec:400 means by "the set of
+ * prompts sent is explicit and reviewable" (ateam-cim.44).
  */
 export const MACHINE_PASS_FLAG_SCHEMA = {
   in: { type: 'string' },
@@ -423,6 +426,33 @@ function parseTransportFlag(raw: string | undefined): RunnerTransport {
 }
 
 /**
+ * Parses `--model`, trim-then-validate like `parsePositiveIntFlag` above.
+ *
+ * This is where a bad model string ENTERS and fans out to three consumers:
+ * `Runner.model`, the in-memory labeler `machine:${modelRequested}`
+ * (`app/machine-pass.ts:423`) that class balance is computed over and that
+ * `machine-run.json` records — note machine-pass never writes to the `labels`
+ * table — and `provenance.runner.modelRequested`. A
+ * trailing space is a copy-paste artifact with exactly one sane reading, so
+ * it is trimmed silently. Internal whitespace ("a b") is a different case —
+ * there is no single sane reading of which model that names — so it is
+ * rejected rather than guessed at, same as an empty value after trimming.
+ * This is also what keeps `labeler` values written downstream honest against
+ * `db.ts`'s `isLabeler` guard: a `machine:${string}` built from an untrimmed
+ * or malformed model name is exactly the kind of write-path bug that guard
+ * exists to catch on the READ side, and rejecting it here means it never gets
+ * written in the first place.
+ */
+function parseModelFlag(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') throw new UsageError(`--model must not be empty: ${JSON.stringify(raw)}`)
+  if (/\s/.test(trimmed)) {
+    throw new UsageError(`--model must not contain internal whitespace: ${JSON.stringify(raw)}`)
+  }
+  return trimmed
+}
+
+/**
  * Parses and validates `label machine-pass` arguments.
  *
  * ALL validation happens here, before `src/cli/label.ts` reads `--in` or
@@ -436,6 +466,7 @@ export function parseMachinePassArgs(argv: readonly string[]): MachinePassOption
   if (values.in === undefined) throw new UsageError('--in is required')
   const labelSetId = asLabelSetId(parsePositiveIntFlag('label-set', values['label-set']))
   if (values.model === undefined) throw new UsageError('--model is required')
+  const model = parseModelFlag(values.model)
 
   const transport = parseTransportFlag(values.transport)
 
@@ -447,7 +478,7 @@ export function parseMachinePassArgs(argv: readonly string[]): MachinePassOption
   const runner: Runner = {
     id: 'classifier-bulk',
     transport,
-    model: values.model,
+    model,
   }
 
   return {

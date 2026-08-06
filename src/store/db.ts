@@ -14,6 +14,7 @@ import {
   type CorpusFile,
   FatalError,
   type Label,
+  type Labeler,
   type LabelSetId,
   type Logger,
   type Prompt,
@@ -1015,6 +1016,23 @@ function createLabelApi(db: Database.Database): LabelApi {
      FROM labels WHERE label_set_id = ? AND labeler = ?`,
   )
 
+  /**
+   * `labeler TEXT NOT NULL` (0001_init.sql:213) carries no CHECK constraint —
+   * unlike `tier`/`dimension`/`polarity` immediately below it in the schema,
+   * which each do. So unlike those three columns, a raw read of `labeler`
+   * cannot be trusted to already satisfy `Label['labeler']`; this guard is
+   * what makes the cast in `rowToLabel` honest instead of asserted.
+   *
+   * Mirrors the `Labeler` union EXACTLY (`domain/labels.ts:30`:
+   * `'human' | \`machine:${string}\``) — `'machine:'` with an empty
+   * suffix passes, because the type itself permits the empty string. This
+   * guard's job is to make the cast honest, not to invent stricter vocabulary
+   * the type does not state.
+   */
+  function isLabeler(value: string): value is Label['labeler'] {
+    return value === 'human' || value.startsWith('machine:')
+  }
+
   function rowToLabel(row: {
     readonly prompt_uuid: string
     readonly labeler: string
@@ -1027,9 +1045,21 @@ function createLabelApi(db: Database.Database): LabelApi {
     readonly labeled_at: string
     readonly notes: string | null
   }): Label {
+    // 'invariant-violation', not 'store-corruption': errors.ts:19-32 scopes
+    // 'store-corruption' to SQLite INTEGRITY failures (hash mismatch, FK
+    // failure, pragma failure) — this is not that. A bad `labeler` string
+    // means something upstream wrote a row the write path should never have
+    // produced; that is a bug in our own code, which is exactly what
+    // 'invariant-violation' is for.
+    if (!isLabeler(row.labeler)) {
+      throw new FatalError(
+        'invariant-violation',
+        `labels row for prompt ${row.prompt_uuid} has an invalid labeler: ${JSON.stringify(row.labeler)}`,
+      )
+    }
     return {
       promptUuid: asRecordUuid(row.prompt_uuid),
-      labeler: row.labeler as Label['labeler'],
+      labeler: row.labeler,
       labeledAt: row.labeled_at,
       promptSha256: row.prompt_sha256,
       isFeedback: row.is_feedback === 1,
@@ -1089,7 +1119,7 @@ function createLabelApi(db: Database.Database): LabelApi {
       )
     },
 
-    labels(labelSetId: LabelSetId, labeler?: string): readonly Label[] {
+    labels(labelSetId: LabelSetId, labeler?: Labeler): readonly Label[] {
       const rows =
         labeler === undefined
           ? selectLabelsAll.all(labelSetId)

@@ -614,6 +614,30 @@ describe('parseMachinePassArgs — --model', () => {
     const options = parseMachinePassArgs(machinePassArgv({ model: 'claude-opus-4' }))
     expect(options.runner.model).toBe('claude-opus-4')
   })
+
+  it('trims a leading/trailing-whitespace value', () => {
+    // The regression case ateam-cim.42 exists for: a trailing space from a
+    // copy-paste lands in the stored labeler as `machine:claude-haiku-4-5 `,
+    // and `LabelApi.labels(id, 'machine:claude-haiku-4-5')` (no trailing
+    // space) then silently returns [] — comparedCount:0, kappa:0, a vacuous
+    // pass with no error anywhere.
+    const options = parseMachinePassArgs(machinePassArgv({ model: ' claude-haiku-4-5 ' }))
+    expect(options.runner.model).toBe('claude-haiku-4-5')
+  })
+
+  it('rejects an empty value (after trimming) as UsageError', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ model: '' }))).toThrow(UsageError)
+  })
+
+  it('rejects a value that is only whitespace as UsageError', () => {
+    expect(() => parseMachinePassArgs(machinePassArgv({ model: '   ' }))).toThrow(UsageError)
+  })
+
+  it('rejects internal whitespace as UsageError rather than silently normalizing it', () => {
+    // Internal whitespace ("a b") is a malformed invocation, not a value with
+    // one sane trimmed reading — unlike a lone trailing/leading space.
+    expect(() => parseMachinePassArgs(machinePassArgv({ model: 'a b' }))).toThrow(UsageError)
+  })
 })
 
 describe('parseMachinePassArgs — --transport', () => {

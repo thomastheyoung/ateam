@@ -4,6 +4,7 @@ import type {
   CorpusFile,
   FingerprintPayload,
   Label,
+  Labeler,
   LabelSetId,
   Logger,
   Prompt,
@@ -272,8 +273,15 @@ export interface LabelApi {
    * truth.
    */
   upsertLabel(labelSetId: LabelSetId, label: Label): void
-  /** All labelers when `labeler` is omitted; otherwise that labeler's rows only. */
-  labels(labelSetId: LabelSetId, labeler?: string): readonly Label[]
+  /**
+   * All labelers when `labeler` is omitted; otherwise that labeler's rows only.
+   *
+   * Typed `Labeler`, not `string` — `db.ts`'s `rowToLabel` asserts a raw
+   * column value against this exact union on the READ side (`isLabeler`), and
+   * a bare `string` here would let a typo'd or trimmed-wrong caller ask for
+   * `'machine:foo '` and silently get back `[]` instead of a type error.
+   */
+  labels(labelSetId: LabelSetId, labeler?: Labeler): readonly Label[]
 }
 
 /**

@@ -210,6 +210,15 @@ CREATE TABLE labels (
   prompt_uuid   TEXT NOT NULL,
   -- 'human' or 'machine:<model>'. Both coexist; human is ground truth, and the
   -- labeling UI never shows machine labels (anti-anchoring).
+  --
+  -- Deliberately NO CHECK constraint here, unlike tier/dimension/polarity
+  -- below — changing the schema after 0001 ships is spec:399 ask-first, and
+  -- SQLite has no ALTER COLUMN, so adding one now means a full 12-step table
+  -- rebuild on the table holding the hand labels. `db.ts`'s `rowToLabel`
+  -- (`isLabeler`) enforces this shape in code instead, on every read. FOR A
+  -- FUTURE 0002 MIGRATION: the obvious form is a trap — `LIKE 'machine:%'` is
+  -- CASE-INSENSITIVE in SQLite and would let 'MACHINE:foo' pass; it must be
+  -- `GLOB 'machine:*'` (`CHECK (labeler = 'human' OR labeler GLOB 'machine:*')`).
   labeler       TEXT NOT NULL,
   is_feedback   INTEGER NOT NULL,
   tier          TEXT CHECK (tier IN ('executable', 'judged', 'one-off')),
