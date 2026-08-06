@@ -193,6 +193,52 @@ export default defineConfig({
         // before the file exists, while it is still free to do so.
         'src/corpus/tree.ts': { lines: 90, branches: 90, functions: 90 },
         'src/store/cow.ts': { lines: 90, branches: 90, functions: 90 },
+        // `src/fingerprint/**` (ateam-3a1, W1 half 1): boilerplate detection
+        // and quarantine-span exclusion. Both are the "plausible wrong
+        // answer, not a crash" shape this block's opening comment gates on —
+        // a wrong span silently poisons every evidence quote downstream
+        // (`report --verify-refs` re-matches by substring, so a wrong offset
+        // never throws, it just fails a check nobody is running yet), and a
+        // no-op boilerplate detector silently lets the 27-prompt contaminated
+        // block reorder the ranking with no crash anywhere. Measured directly
+        // against this codebase before arming, per this block's own
+        // discipline: boilerplate.ts 100/100/100/100;
+        // quarantine.ts 98.76/97.61/100/100 (stmts/branch/func/lines) —
+        // re-measured after PE mutation review round 3 fixed a real bug in
+        // `mergeRanges` (an inverted `{start,end}` range sorted by its raw,
+        // un-normalized `start` and produced overlapping, duplicated-text
+        // spans — `invertRanges` is the public composition seam
+        // `boilerplate.ts`'s spans flow through, and that module never
+        // learned "start <= end" as an invariant to uphold before calling
+        // in) and added a third chrome-detection rule (box-drawing
+        // structural glyphs `│├└┌┐┘┬┴┼` at line-start, measured in 29 corpus
+        // prompts each). See both modules' own doc comments for the
+        // measured populations that motivated every fix in this file.
+        //
+        // quarantine.ts's one uncovered branch (`line === undefined` inside
+        // `while (i < lines.length)`) is UNREACHABLE by construction — the
+        // loop bound already guarantees `lines[i]` is defined — the same
+        // `noUncheckedIndexedAccess`-forced defensive guard this file's
+        // `verify-render.ts`/`label/spotcheck.ts` entries document above.
+        // Branches armed at 95, not 100, to leave that one guard uncovered
+        // without forcing a test that cannot fail to reach it; lines/
+        // functions armed at 100 since both are genuinely fully exercised.
+        //
+        // boilerplate.ts's branches are armed at 100, not pre-loosened to 95
+        // (N5 in review round 3 offered the choice): every branch measured
+        // today is REACHABLE and directly tested — the file's one `===
+        // undefined` check (`textsPerLine.get` returning unset) is a real
+        // first-seen/already-seen split, not a `noUncheckedIndexedAccess`
+        // defensive guard like quarantine.ts's — so there is no unreachable
+        // branch to make room for yet. Loosening ahead of an actual
+        // occurrence would arm below measured reality, which is the
+        // practice this block's own opening comment (and this project's
+        // "measure, then arm" discipline) argues against. If a future edit
+        // adds a genuine `noUncheckedIndexedAccess`-forced unreachable
+        // branch here, drop this to 95 then, with the same justification
+        // quarantine.ts's entry gives.
+        'src/fingerprint/boilerplate.ts': { lines: 100, branches: 100, functions: 100 },
+        'src/fingerprint/quarantine.ts': { lines: 100, branches: 95, functions: 100 },
         lines: 70,
         branches: 70,
         functions: 70,
