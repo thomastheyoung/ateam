@@ -45,8 +45,21 @@ export interface EvidenceAssertionResult {
   /** Empty iff the run is admissible as evidence. */
   readonly failures: readonly { readonly check: string; readonly detail: string }[]
   readonly lines: readonly EvidenceAssertionLine[]
-  /** Content fields that changed between the two scans. */
+  /** PARSED-CONTENT fields that changed between the two scans — criterion 3b. */
   readonly drifted: readonly { readonly key: string; readonly a: string; readonly b: string }[]
+  /**
+   * Inventory fields (`filesSeen` and its derived ratio) that changed.
+   *
+   * Reported rather than failed: inventory is deliberately ungated by the
+   * manifest, because criterion 1 compares `filesSeen` against an independent
+   * `find` that sees every file. A new transcript appearing mid-run moves this
+   * by one and says the corpus grew, not that the scanner is nondeterministic.
+   */
+  readonly inventoryDrift: readonly {
+    readonly key: string
+    readonly a: string
+    readonly b: string
+  }[]
 }
 
 /**

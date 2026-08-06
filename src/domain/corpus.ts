@@ -265,8 +265,18 @@ export interface ScanOptions {
    * INVENTORY IS UNAFFECTED. Every file the walk finds is still inventoried
    * and counted in `filesSeen`, because criterion 1 compares that against an
    * independent `find` which sees everything. This gates PARSING only.
+   *
+   * MAPS PATH TO A BYTE LENGTH, not merely a set of paths, and the length is
+   * the half that makes this actually work. Pinning paths alone fixes "a new
+   * file appeared" but not "a pinned file GREW": session transcripts are
+   * append-only, so a live session's file is read at two different lengths by
+   * two scans and every count derived from it disagrees. Measured on the real
+   * corpus — path-only pinning cut the drifting fields from five to one, and
+   * the one that remained was a file being appended to during the run.
+   * Capping the read at the pinned length makes both scans read identical
+   * bytes.
    */
-  readonly manifest?: ReadonlySet<string>
+  readonly manifest?: ReadonlyMap<string, number>
 }
 
 export const DEFAULT_CONCURRENCY = 8

@@ -19,8 +19,9 @@ import {
   removeTempFile,
   withUnreadableDir,
   writeTempFileIn,
+  appendTempFile,
 } from '../helpers/tmp.ts'
-import { listDir, readFileBytes } from '../../src/corpus/fs.ts'
+import { listDir, readFileBytes, statFile } from '../../src/corpus/fs.ts'
 import type { ScanOptions } from '../../src/domain/corpus.ts'
 import { runCorpus } from '../../src/cli/corpus.ts'
 import {
@@ -1808,6 +1809,11 @@ describe('corpus verify / label interplay: label sample under a --full corpus-CL
   // against the depth1Only bound together, in one run.
 })
 
+/** Pins the given paths at their CURRENT byte length, the way the evidence script does. */
+function pinAt(_root: string, paths: readonly string[]): Map<string, number> {
+  return new Map(paths.map((path) => [path, statFile(path).sizeBytes]))
+}
+
 describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => {
   /**
    * The point of the manifest: two scans read the SAME input even though the
@@ -1822,7 +1828,10 @@ describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => 
     const dbPath = makeTempDbPath()
 
     // Pin what exists now. Absolute paths, matching what walkCorpus yields.
-    const pinned = new Set(names.map((name) => join(root, 'proj', name)))
+    const pinned = pinAt(
+      root,
+      names.map((name) => join(root, 'proj', name)),
+    )
     const options = baseOpts(root, { manifest: pinned })
 
     const store1 = openStore({ path: dbPath })
@@ -1863,11 +1872,97 @@ describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => 
     expect(second.byModel).toEqual(first.byModel)
   })
 
+  /**
+   * THE RESIDUAL CASE the byte length exists for. Pinning paths alone leaves
+   * this open: a session transcript that is APPENDED TO between the two scans
+   * keeps its path, so both scans read it — at two different lengths — and
+   * every count derived from it disagrees. Measured on the real corpus, this
+   * was the single field still drifting after path-only pinning.
+   */
+  it('gives identical counts when a PINNED file grows between the two scans', async () => {
+    const { root, names } = buildFlatFixtureRoot()
+    const dbPath = makeTempDbPath()
+    const growing = join(root, 'proj', names[0]!)
+    const pinned = pinAt(root, [growing])
+    const options = baseOpts(root, { manifest: pinned })
+
+    const store1 = openStore({ path: dbPath })
+    let first
+    try {
+      await runScan(depsFor(store1, options), options)
+      first = store1.query.corpusStats()
+    } finally {
+      store1.close()
+    }
+
+    // A live session appends a NEW turn — the file grows, its path is
+    // unchanged. The uuid must be fresh: re-appending existing records is
+    // deduplicated by the store, so the counts would hold still whether or not
+    // the cap works, and the test would pass for the wrong reason. (It did,
+    // before a mutation run caught it.)
+    appendTempFile(
+      growing,
+      `\n${JSON.stringify({
+        type: 'user',
+        uuid: '11111111-1111-4111-8111-111111111111',
+        parentUuid: null,
+        sessionId: 's-filter',
+        timestamp: '2026-08-06T00:00:00.000Z',
+        cwd: '/home/fixture/proj',
+        message: { role: 'user', content: 'a turn written after the pin was taken' },
+      })}\n`,
+    )
+    expect(statFile(growing).sizeBytes).toBeGreaterThan(pinned.get(growing)!)
+
+    const store2 = openStore({ path: dbPath })
+    let second
+    try {
+      await runScan(depsFor(store2, options), options)
+      second = store2.query.corpusStats()
+    } finally {
+      store2.close()
+    }
+
+    // Every content field holds still: the second scan read only the pinned
+    // prefix, which is byte-identical to what the first scan read.
+    expect(second.totalUserRecords).toBe(first.totalUserRecords)
+    expect(second.humanPrompts).toBe(first.humanPrompts)
+    expect(second.byModel).toEqual(first.byModel)
+    expect(second.branchStats).toEqual(first.branchStats)
+  })
+
+  /**
+   * The opposite race: a pinned file that SHRANK. A session deleted and
+   * recreated, or truncated, is smaller than its pinned length. `Math.min`
+   * bounds the read by what is actually there — reading `maxBytes` outright
+   * would allocate a buffer larger than the file and leave the tail as zero
+   * bytes, which parse as garbage rather than as a short read.
+   */
+  it('reads only what is there when a pinned file shrank below its pinned length', async () => {
+    const { root, names } = buildFlatFixtureRoot()
+    const target = join(root, 'proj', names[0]!)
+
+    // Pin at a length far beyond the file, as if it had been much larger.
+    const pinned = new Map([[target, statFile(target).sizeBytes * 4]])
+    const options = baseOpts(root, { manifest: pinned })
+
+    const store = openStore({ path: makeTempDbPath() })
+    try {
+      const result = await runScan(depsFor(store, options), options)
+      // Parses cleanly: no zero-byte padding reached the parser, which would
+      // surface as corrupt-line anomalies rather than a clean read.
+      expect(result.summary.filesParsed).toBe(1)
+      expect(result.summary.anomalyCounts['corrupt-line']).toBe(0)
+    } finally {
+      store.close()
+    }
+  })
+
   it('parses only the pinned subset, not everything walked', async () => {
     const { root, names } = buildFlatFixtureRoot()
     const store = openStore({ path: makeTempDbPath() })
     try {
-      const pinned = new Set([join(root, 'proj', names[0]!)])
+      const pinned = pinAt(root, [join(root, 'proj', names[0]!)])
       const options = baseOpts(root, { manifest: pinned })
       const result = await runScan(depsFor(store, options), options)
 
@@ -1889,7 +1984,7 @@ describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => 
     const { root } = buildFlatFixtureRoot()
     const store = openStore({ path: makeTempDbPath() })
     try {
-      const options = baseOpts(root, { manifest: new Set(['/nowhere/absent.jsonl']) })
+      const options = baseOpts(root, { manifest: new Map([['/nowhere/absent.jsonl', 1]]) })
       const result = await runScan(depsFor(store, options), options)
 
       expect(result.summary.filesSeen).toBeGreaterThan(0)
@@ -1907,7 +2002,12 @@ describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => 
    */
   it('records the manifest in args_json as a count and digest, never as an empty object', () => {
     const withManifest = buildArgsJson(
-      baseOpts('/r', { manifest: new Set(['/r/a.jsonl', '/r/b.jsonl']) }),
+      baseOpts('/r', {
+        manifest: new Map([
+          ['/r/a.jsonl', 10],
+          ['/r/b.jsonl', 20],
+        ]),
+      }),
     )
     const without = buildArgsJson(baseOpts('/r'))
 
@@ -1917,15 +2017,56 @@ describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => 
   })
 
   it('digests a pinned set independently of its iteration order', () => {
-    const forward = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/b']) }))
-    const reverse = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/b', '/r/a']) }))
+    const forward = buildArgsJson(
+      baseOpts('/r', {
+        manifest: new Map([
+          ['/r/a', 1],
+          ['/r/b', 2],
+        ]),
+      }),
+    )
+    const reverse = buildArgsJson(
+      baseOpts('/r', {
+        manifest: new Map([
+          ['/r/b', 2],
+          ['/r/a', 1],
+        ]),
+      }),
+    )
 
     expect(forward).toBe(reverse)
   })
 
+  /**
+   * The same paths pinned at DIFFERENT lengths are two different inputs — that
+   * is the entire reason the length is pinned. A digest over paths alone would
+   * report two genuinely different scans as having run against the same
+   * manifest, which is provenance that reads as evidence and is not.
+   */
+  it('distinguishes the same paths pinned at different byte lengths', () => {
+    const shorter = buildArgsJson(baseOpts('/r', { manifest: new Map([['/r/a.jsonl', 100]]) }))
+    const longer = buildArgsJson(baseOpts('/r', { manifest: new Map([['/r/a.jsonl', 200]]) }))
+
+    expect(shorter).not.toBe(longer)
+  })
+
   it('distinguishes two different pinned sets of the same size', () => {
-    const setA = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/b']) }))
-    const setB = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/c']) }))
+    const setA = buildArgsJson(
+      baseOpts('/r', {
+        manifest: new Map([
+          ['/r/a', 1],
+          ['/r/b', 1],
+        ]),
+      }),
+    )
+    const setB = buildArgsJson(
+      baseOpts('/r', {
+        manifest: new Map([
+          ['/r/a', 1],
+          ['/r/c', 1],
+        ]),
+      }),
+    )
 
     expect(setA).not.toBe(setB)
   })

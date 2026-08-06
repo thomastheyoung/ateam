@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach } from 'vitest'
@@ -51,6 +59,19 @@ export function writeTempFile(relativePath: string, contents: string, label = 'f
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, contents, 'utf8')
   return path
+}
+
+/**
+ * Appends to an existing temp file, growing it in place.
+ *
+ * Exists for the pinned-scan tests (`ScanOptions.manifest`): the case that
+ * matters there is a session transcript that GROWS between two scans while
+ * keeping its path, which is what a live Claude Code session does and what
+ * path-only pinning fails to hold still. Overwriting via `writeTempFileIn`
+ * cannot express it — the file must keep its earlier bytes and gain more.
+ */
+export function appendTempFile(path: string, contents: string): void {
+  appendFileSync(path, contents, 'utf8')
 }
 
 /**

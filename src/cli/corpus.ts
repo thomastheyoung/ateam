@@ -38,22 +38,29 @@ import { listDir, readFileBytes, statFile } from '../corpus/fs.ts'
 import { readStdin } from './stdin.ts'
 
 /**
- * Reads a `--manifest` file: one absolute path per line, blanks ignored.
+ * Reads a `--manifest` file: `<absolute path>\t<byte length>` per line, blanks
+ * ignored.
  *
- * REFUSES AN EMPTY MANIFEST, which is the case worth naming. An empty pinned
- * set parses zero files and produces a store whose every count is 0 — a
- * perfectly clean, exit-0, byte-identical-on-rescan scan of nothing. That is
- * the ideal false PASS: two such scans agree exactly, so criterion 3b would
- * report determinism over an empty input. A manifest that matched nothing is
- * far more likely a path-format mistake than an intent, and the failure it
- * produces is silent in exactly the way `ateam-atn` was.
+ * THE LENGTH IS NOT OPTIONAL, and that is the whole design. Pinning paths
+ * alone fixes "a new file appeared between two scans" but not "a pinned file
+ * GREW" — session transcripts are append-only, so a live session's file is
+ * read at two different lengths and every count derived from it disagrees.
+ * Measured on the real corpus: path-only pinning took the drifting fields from
+ * five to one, and the one that survived was a file being written to during
+ * the run. A manifest line without a length would silently reintroduce it, so
+ * it is a hard parse error rather than a default.
+ *
+ * REFUSES AN EMPTY MANIFEST. An empty pinned set parses zero files and yields
+ * a store whose every count is 0 — a clean, exit-0, byte-identical-on-rescan
+ * scan of nothing. That is the ideal false PASS: two such scans agree exactly,
+ * so criterion 3b would report determinism over an empty input.
  *
  * Relative paths are rejected for the same reason: `walkCorpus` yields
  * absolute paths, so a relative entry can never match and would thin the
  * pinned set without any error — an undercount whose only symptom is a number
  * nobody can attribute.
  */
-function readManifest(path: string): ReadonlySet<string> {
+function readManifest(path: string): ReadonlyMap<string, number> {
   let contents: string
   try {
     contents = readFileBytes(path).toString('utf8')
@@ -61,15 +68,38 @@ function readManifest(path: string): ReadonlySet<string> {
     throw new FatalError('io-failure', `--manifest is not readable: ${path}`, { cause: error })
   }
 
-  const paths = new Set<string>()
+  const pinned = new Map<string, number>()
   const relative: string[] = []
+  const malformed: string[] = []
   for (const line of contents.split('\n')) {
     const trimmed = line.trim()
     if (trimmed === '') continue
-    if (!isAbsolute(trimmed)) relative.push(trimmed)
-    else paths.add(trimmed)
+
+    const tab = trimmed.lastIndexOf('\t')
+    if (tab === -1) {
+      malformed.push(trimmed)
+      continue
+    }
+    const filePath = trimmed.slice(0, tab)
+    const sizeBytes = Number(trimmed.slice(tab + 1))
+    // `Number('')` is 0 and `Number('12x')` is NaN — both must be rejected
+    // rather than coerced, since a 0-byte cap parses an empty file and a NaN
+    // cap would flow into `Math.min` and poison the read length.
+    if (!Number.isInteger(sizeBytes) || sizeBytes < 0) {
+      malformed.push(trimmed)
+      continue
+    }
+    if (!isAbsolute(filePath)) relative.push(filePath)
+    else pinned.set(filePath, sizeBytes)
   }
 
+  if (malformed.length > 0) {
+    throw new FatalError(
+      'io-failure',
+      `--manifest has ${String(malformed.length)} line(s) that are not ` +
+        `"<absolute path>\\t<byte length>": ${malformed.slice(0, 3).join(' | ')}`,
+    )
+  }
   if (relative.length > 0) {
     throw new FatalError(
       'io-failure',
@@ -77,14 +107,14 @@ function readManifest(path: string): ReadonlySet<string> {
         `absolute or it can never match a walked file: ${relative.slice(0, 3).join(', ')}`,
     )
   }
-  if (paths.size === 0) {
+  if (pinned.size === 0) {
     throw new FatalError(
       'io-failure',
       `--manifest is empty: ${path}. An empty pinned set parses nothing and rescans ` +
         `byte-identically, which reads as determinism over an empty corpus.`,
     )
   }
-  return paths
+  return pinned
 }
 
 export async function runCorpus(argv: readonly string[]): Promise<number> {

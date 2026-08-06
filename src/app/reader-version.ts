@@ -65,20 +65,31 @@ export function buildArgsJson(options: ScanOptions): string {
   if (manifest === undefined) return canonicalJson(rest)
   return canonicalJson({
     ...rest,
-    manifest: { count: manifest.size, sha256: digestPaths(manifest) },
+    manifest: { count: manifest.size, sha256: digestManifest(manifest) },
   })
 }
 
 /**
- * A stable digest of a pinned path set.
+ * A stable digest of a pinned manifest.
  *
- * Sorted before hashing because a `Set`'s iteration order is insertion order,
- * and the same pinned set read from a manifest file in a different order would
- * otherwise digest differently — turning `args_json` into a value that changes
- * for a reason that is not a change of input.
+ * INCLUDES THE BYTE LENGTHS, not just the paths. The same file pinned at two
+ * different lengths is two different inputs — that is the entire reason the
+ * length is pinned — so a digest over paths alone would report two genuinely
+ * different scans as having run against the same manifest, which is the sort
+ * of provenance that reads as evidence and is not.
+ *
+ * Sorted before hashing because a `Map`'s iteration order is insertion order,
+ * and the same manifest read in a different order would otherwise digest
+ * differently — turning `args_json` into a value that changes for a reason
+ * that is not a change of input.
  */
-function digestPaths(paths: ReadonlySet<string>): string {
+function digestManifest(manifest: ReadonlyMap<string, number>): string {
   return createHash('sha256')
-    .update([...paths].sort().join('\n'))
+    .update(
+      [...manifest.entries()]
+        .map(([path, size]) => `${path}\t${String(size)}`)
+        .sort()
+        .join('\n'),
+    )
     .digest('hex')
 }

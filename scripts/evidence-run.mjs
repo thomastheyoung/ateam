@@ -173,17 +173,37 @@ export function assertSnapshots({
 
   /**
    * Only now do the bytes mean anything. Compared field by field so a mismatch
-   * names what moved. The two run-identity fields are EXPECTED to differ —
-   * they identify the run, not its contents — and were asserted above, which
-   * is the only place they carry meaning.
+   * names what moved.
+   *
+   * TWO CLASSES OF FIELD ARE EXCLUDED, for different reasons, and conflating
+   * them is how this check would start failing for things it was never asking
+   * about.
+   *
+   * RUN IDENTITY (`lastScanRunId`, `lastScanFinishedAt`) identifies the run,
+   * not its contents, and is EXPECTED to differ — it was asserted above, which
+   * is the only place it carries meaning.
+   *
+   * INVENTORY (`filesSeen`, and `filesSeenToParsedRatio` which is derived from
+   * it as `filesSeen / filesParsed`) counts every file the WALK found,
+   * deliberately ungated by the manifest: criterion 1 compares `filesSeen`
+   * against an independent `find` that sees everything, so gating discovery to
+   * fix 3b would break 1. On a live machine a new transcript can appear between
+   * the two scans and `filesSeen` moves by one — observed, 2908 then 2909 —
+   * which says the corpus grew, not that the scanner is nondeterministic.
+   * Criterion 3b asks for identical ROW counts from parsed content, and that is
+   * what the pin makes answerable.
    */
   const RUN_IDENTITY_FIELDS = new Set(['lastScanRunId', 'lastScanFinishedAt'])
+  const INVENTORY_FIELDS = new Set(['filesSeen', 'filesSeenToParsedRatio'])
   const drifted = []
+  const inventoryDrift = []
   for (const key of Object.keys(stats1)) {
     if (RUN_IDENTITY_FIELDS.has(key)) continue
     const a = JSON.stringify(stats1[key])
     const b = JSON.stringify(stats2[key])
-    if (a !== b) drifted.push({ key, a, b })
+    if (a === b) continue
+    if (INVENTORY_FIELDS.has(key)) inventoryDrift.push({ key, a, b })
+    else drifted.push({ key, a, b })
   }
 
   if (drifted.length > 0) {
@@ -191,10 +211,17 @@ export function assertSnapshots({
       fail(`${key} identical across runs`, `${a} then ${b}`)
     }
   } else {
-    pass('every content field identical across runs')
+    pass('every parsed-content field identical across runs')
   }
 
-  return { failures, lines, drifted }
+  // REPORTED, never silently dropped. An excluded field that moves is exactly
+  // the criterion 1 signal an operator is about to check against `find`, and
+  // "the corpus grew by one file mid-run" is worth seeing when they do.
+  for (const { key, a, b } of inventoryDrift) {
+    pass(`${key} moved (inventory, not parsed content)`, `${a} then ${b}`)
+  }
+
+  return { failures, lines, drifted, inventoryDrift }
 }
 
 /**
@@ -205,6 +232,15 @@ export function assertSnapshots({
  * extracted. A drift check that can only be exercised by racing a real
  * filesystem is a check nobody can prove works.
  */
+/** A file's current byte length, or 0 if it vanished between listing and stat. */
+export function sizeOf(path) {
+  try {
+    return statSync(path).size
+  } catch {
+    return 0
+  }
+}
+
 export function snapshotMtimes(root, walk = defaultWalk) {
   const snapshot = new Map()
   for (const path of walk(root)) {
@@ -386,8 +422,18 @@ function main(argv) {
     process.stderr.write(`evidence-run: no .jsonl files found under ${corpusRoot}\n`)
     return EXIT_USAGE
   }
+  // `<path>\t<byte length>`. The LENGTH is what closes the residual case:
+  // pinning paths alone still lets a file that GREW between the two scans be
+  // read at two lengths, which is what the first pinned run on the real corpus
+  // hit — five drifting fields fell to one, and the one left was this.
   const manifestPath = resolve(REPO_ROOT, `${db}.manifest`)
-  writeFileSync(manifestPath, [...pinnedBefore.keys()].sort().join('\n'))
+  writeFileSync(
+    manifestPath,
+    [...pinnedBefore.keys()]
+      .sort()
+      .map((path) => `${path}\t${String(sizeOf(path))}`)
+      .join('\n'),
+  )
   scanArgs.push('--manifest', manifestPath)
   process.stdout.write(`pinned ${String(pinnedBefore.size)} files\n\n`)
 

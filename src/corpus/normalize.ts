@@ -938,10 +938,10 @@ type ParseOutcome =
  * same silent undercount criterion 1 guards against, and readable-but-gone is
  * the one race actually observed by scanning a live, mutating corpus).
  */
-function readAndNormalize(file: CorpusFile): ParseOutcome {
+function readAndNormalize(file: CorpusFile, maxBytes?: number): ParseOutcome {
   let bytes: Buffer
   try {
-    bytes = readFileBytes(file.path)
+    bytes = readFileBytes(file.path, maxBytes)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'vanished' }
@@ -1087,7 +1087,10 @@ export async function* scanCorpus(opts: ScanOptions): AsyncGenerator<ScanEvent, 
       // between `yield`s, and so a synchronous throw becomes a rejection this
       // pool's `Promise.race` can observe the same way as any other failure.
       const promise = Promise.resolve()
-        .then(() => readAndNormalize(file))
+        // The pinned length, when a manifest is in play. `shouldParse` has
+        // already established membership, so an absent entry here means no
+        // manifest at all — never "pinned but unbounded".
+        .then(() => readAndNormalize(file, opts.manifest?.get(file.path)))
         .then((outcome) => ({ token, outcome }))
       inFlight.set(token, promise)
     }

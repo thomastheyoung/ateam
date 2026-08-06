@@ -161,7 +161,7 @@ describe('evidence-run script', () => {
       // replaced the fence's condition with `false` survived exactly that
       // assertion. The verdict marker is the part that carries meaning.
       expect(result.output).toContain('ok    lastScanRunId differs between runs')
-      expect(result.output).toContain('ok    every content field identical across runs')
+      expect(result.output).toContain('ok    every parsed-content field identical across runs')
       expect(result.output).toContain('ok    scan 1 exits 0')
       expect(result.output).toContain('ok    scan 2 exits 0')
       expect(result.output).toContain('ok    stats 1 unfinishedScanRuns === 0')
@@ -207,8 +207,20 @@ describe('evidence-run script', () => {
         scan2Status: 0,
         stats1Status: 0,
         stats2Status: 0,
-        stats1: { unfinishedScanRuns: 0, lastScanRunId: 1, lastScanFinishedAt: 'a', filesSeen: 10 },
-        stats2: { unfinishedScanRuns: 0, lastScanRunId: 2, lastScanFinishedAt: 'b', filesSeen: 10 },
+        stats1: {
+          unfinishedScanRuns: 0,
+          lastScanRunId: 1,
+          lastScanFinishedAt: 'a',
+          filesSeen: 10,
+          totalUserRecords: 100,
+        },
+        stats2: {
+          unfinishedScanRuns: 0,
+          lastScanRunId: 2,
+          lastScanFinishedAt: 'b',
+          filesSeen: 10,
+          totalUserRecords: 100,
+        },
       }
     }
 
@@ -238,7 +250,7 @@ describe('evidence-run script', () => {
       expect(result.failures.map((f) => f.check)).toContain('lastScanRunId differs between runs')
       // The content fields still match perfectly — that is the point. The
       // bytes agree and the run is still inadmissible.
-      expect(verdictFor(result, 'every content field identical across runs')).toBe('ok')
+      expect(verdictFor(result, 'every parsed-content field identical across runs')).toBe('ok')
     })
 
     it('fails when a scan exits non-zero, even if the store still reads clean', () => {
@@ -295,15 +307,53 @@ describe('evidence-run script', () => {
       expect(verdictFor(result, 'stats 1 exits 0')).toBe('FAIL')
     })
 
-    it('names the field that drifted rather than reporting a bare mismatch', () => {
+    it('names the parsed-content field that drifted rather than reporting a bare mismatch', () => {
+      const clean = cleanPair()
+      const result = assertSnapshots({
+        ...clean,
+        stats2: { ...clean.stats2, totalUserRecords: 999 },
+      })
+
+      expect(result.drifted.map((d) => d.key)).toEqual(['totalUserRecords'])
+      expect(result.failures.map((f) => f.check)).toContain(
+        'totalUserRecords identical across runs',
+      )
+    })
+
+    /**
+     * `filesSeen` counts every file the WALK found, deliberately ungated by the
+     * manifest — criterion 1 compares it against an independent `find` that
+     * sees everything, so gating discovery to stabilise 3b would break 1. On a
+     * live machine a new transcript appears between the two scans and this
+     * moves by one; observed on the real corpus as 2908 then 2909. That is the
+     * corpus growing, not the scanner being nondeterministic.
+     */
+    it('reports inventory drift without failing the run', () => {
       const clean = cleanPair()
       const result = assertSnapshots({
         ...clean,
         stats2: { ...clean.stats2, filesSeen: 11 },
       })
 
-      expect(result.drifted.map((d) => d.key)).toEqual(['filesSeen'])
-      expect(result.failures.map((f) => f.check)).toContain('filesSeen identical across runs')
+      expect(result.failures).toEqual([])
+      expect(result.drifted).toEqual([])
+      expect(result.inventoryDrift.map((d) => d.key)).toEqual(['filesSeen'])
+      // Reported, not swallowed — an operator is about to check criterion 1
+      // against `find`, and a corpus that grew mid-run is worth seeing.
+      expect(verdictFor(result, 'filesSeen moved (inventory, not parsed content)')).toBe('ok')
+    })
+
+    it('still fails a parsed-content drift that accompanies inventory drift', () => {
+      const clean = cleanPair()
+      const result = assertSnapshots({
+        ...clean,
+        stats2: { ...clean.stats2, filesSeen: 11, totalUserRecords: 999 },
+      })
+
+      expect(result.failures.map((f) => f.check)).toEqual([
+        'totalUserRecords identical across runs',
+      ])
+      expect(result.inventoryDrift.map((d) => d.key)).toEqual(['filesSeen'])
     })
 
     /**
@@ -313,7 +363,7 @@ describe('evidence-run script', () => {
     it('does not count lastScanRunId or lastScanFinishedAt as content drift', () => {
       const result = assertSnapshots(cleanPair())
       expect(result.drifted).toEqual([])
-      expect(verdictFor(result, 'every content field identical across runs')).toBe('ok')
+      expect(verdictFor(result, 'every parsed-content field identical across runs')).toBe('ok')
     })
   })
 
