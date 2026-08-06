@@ -60,8 +60,9 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
@@ -192,6 +193,77 @@ export function assertSnapshots({
   return { failures, lines, drifted }
 }
 
+/**
+ * A snapshot of every `.jsonl` mtime under `root`, as `path -> mtimeMs`.
+ *
+ * Separated from the comparison so `corpusIsSettled` can be tested by handing
+ * it two synthetic snapshots — the same reason `assertSnapshots` is extracted.
+ * A settle check that can only be exercised by racing a real filesystem is a
+ * check nobody can prove works.
+ */
+export function snapshotMtimes(root, walk = defaultWalk) {
+  const snapshot = new Map()
+  for (const path of walk(root)) {
+    try {
+      snapshot.set(path, statSync(path).mtimeMs)
+    } catch {
+      // A file that vanished between listing and stat is itself movement, and
+      // `compareMtimes` sees its absence from one side. Skipping is correct.
+    }
+  }
+  return snapshot
+}
+
+/** Paths present in exactly one snapshot, or whose mtime moved. */
+export function compareMtimes(before, after) {
+  const changed = []
+  for (const [path, mtime] of after) {
+    if (!before.has(path) || before.get(path) !== mtime) changed.push(path)
+  }
+  for (const path of before.keys()) {
+    if (!after.has(path)) changed.push(path)
+  }
+  return changed
+}
+
+function defaultWalk(root) {
+  const found = []
+  const visit = (dir) => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) visit(path)
+      else if (entry.name.endsWith('.jsonl')) found.push(path)
+    }
+  }
+  visit(root)
+  return found
+}
+
+/**
+ * Whether the corpus held still across a short sample.
+ *
+ * `sleepMs` is a busy wait rather than a timer because this script is
+ * synchronous throughout — `execFileSync`, `statSync` — and introducing an
+ * async boundary here for two seconds would restructure the whole driver for
+ * no gain.
+ */
+export function corpusIsSettled(root, sampleMs = 2000, walk = defaultWalk) {
+  const before = snapshotMtimes(root, walk)
+  const until = Date.now() + sampleMs
+  while (Date.now() < until) {
+    /* deliberate busy wait; see doc comment */
+  }
+  const after = snapshotMtimes(root, walk)
+  const changed = compareMtimes(before, after)
+  return { settled: changed.length === 0, changed }
+}
+
 /** Rendering is the caller's job; `assertSnapshots` returns verdicts as data. */
 function render(lines) {
   for (const { verdict, check, detail } of lines) {
@@ -229,10 +301,13 @@ function runCli(args) {
   }
 }
 
+const DEFAULT_SETTLE_MS = 2000
+
 function parseArgs(argv) {
   let db
   let source
   let full = false
+  let settleMs = DEFAULT_SETTLE_MS
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--full') full = true
@@ -242,6 +317,13 @@ function parseArgs(argv) {
     } else if (arg === '--source') {
       source = argv[i + 1]
       i += 1
+    } else if (arg === '--settle-ms') {
+      settleMs = Number(argv[i + 1])
+      i += 1
+      if (!Number.isFinite(settleMs) || settleMs < 0) {
+        process.stderr.write('evidence-run: --settle-ms must be a non-negative number\n')
+        process.exit(EXIT_USAGE)
+      }
     } else {
       process.stderr.write(`evidence-run: unexpected argument ${arg}\n`)
       process.exit(EXIT_USAGE)
@@ -251,7 +333,7 @@ function parseArgs(argv) {
     process.stderr.write('evidence-run: --db is required\n')
     process.exit(EXIT_USAGE)
   }
-  return { db, source, full }
+  return { db, source, full, settleMs }
 }
 
 /**
@@ -260,7 +342,7 @@ function parseArgs(argv) {
  * the checks are only testable when driven with synthetic snapshot pairs.
  */
 function main(argv) {
-  const { db, source, full } = parseArgs(argv)
+  const { db, source, full, settleMs } = parseArgs(argv)
 
   /**
    * A FRESH store is mandatory, not a convenience.
@@ -301,6 +383,47 @@ function main(argv) {
       process.stderr.write(`evidence-run: stats ${which} did not emit parseable JSON\n`)
       process.exit(EXIT_FATAL)
     }
+  }
+
+  /**
+   * REFUSE TO START IF THE CORPUS IS MOVING.
+   *
+   * Added after run #2 (2026-08-06) burned a full `--full` scan pair and then
+   * failed criterion 3b because four transcripts across three projects were
+   * appended to mid-run — including the session orchestrating the run itself.
+   * Every drifted field moved consistently with 9 appended user records, so
+   * the instrument was correct and the input was moving; the run was simply
+   * not evidence.
+   *
+   * Two samples ~2s apart, because one is not enough: a single mtime scan
+   * cannot distinguish "a session wrote 90 seconds ago and has now stopped"
+   * from "a session is writing right now". Sampling twice and comparing is
+   * what makes the difference observable.
+   *
+   * Checked BEFORE scanning rather than after, because the cost asymmetry is
+   * severe: detecting this up front costs two seconds, detecting it afterwards
+   * costs two full-corpus scans and leaves an operator reading a drift report
+   * that looks like a defect. The prior operator note said "no active Claude
+   * Code session", which reads as "close the one you are in" — the real rule
+   * is no sessions ANYWHERE on the machine, and a person cannot reliably check
+   * that by memory.
+   */
+  const corpusRoot = source ?? resolve(homedir(), '.claude', 'projects')
+  // `--settle-ms 0` skips the wait. Tests pass it so the end-to-end cases do
+  // not each pay two seconds; an operator has no reason to, and the default
+  // stands at the value the real check needs.
+  const settleCheck = corpusIsSettled(corpusRoot, settleMs)
+  if (!settleCheck.settled) {
+    process.stderr.write(
+      `evidence-run: the corpus is being written to right now.\n\n` +
+        `${String(settleCheck.changed.length)} file(s) changed during a 2-second sample:\n` +
+        settleCheck.changed.map((path) => `  ${path}\n`).join('') +
+        '\nA scan pair taken over a moving corpus fails criterion 3b for a reason\n' +
+        'that is not a defect. Quit Claude Code in EVERY project — not just this\n' +
+        'one — and re-run. Verify with:\n\n' +
+        "  find ~/.claude/projects -name '*.jsonl' -newermt '-2 minutes' | wc -l\n",
+    )
+    return EXIT_USAGE
   }
 
   process.stdout.write('scan 1\n')

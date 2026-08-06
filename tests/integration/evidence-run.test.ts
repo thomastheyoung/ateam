@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { corpusFixture } from '../helpers/fixtures.ts'
-import { makeTempDbPath } from '../helpers/tmp.ts'
+import { makeTempDbPath, makeTempDir, writeTempFileIn } from '../helpers/tmp.ts'
 /**
  * Typed by `scripts/evidence-run.d.mts` rather than by a `@ts-expect-error` at
  * the import. A blanket suppression would make every downstream expression
@@ -11,7 +11,12 @@ import { makeTempDbPath } from '../helpers/tmp.ts'
  * file that cannot notice a renamed field is a weaker instrument than the
  * script it tests.
  */
-import { assertSnapshots, type EvidenceAssertionResult } from '../../scripts/evidence-run.mjs'
+import {
+  assertSnapshots,
+  compareMtimes,
+  corpusIsSettled,
+  type EvidenceAssertionResult,
+} from '../../scripts/evidence-run.mjs'
 
 /**
  * `scripts/evidence-run.mjs` is the committed form of the M0 evidence
@@ -125,6 +130,25 @@ describe('evidence-run script', () => {
     })
 
     /**
+     * `--settle-ms` exists so tests need not pay the wait. A negative or
+     * non-numeric value must be rejected rather than coerced: `Number('fast')`
+     * is NaN, and a NaN sample length would skip the settle check silently —
+     * turning the guard off through a typo, which is the failure mode the
+     * whole script is about.
+     */
+    it('on a non-numeric --settle-ms rather than coercing it to NaN', () => {
+      const result = runScript('--db', makeTempDbPath('ev'), '--settle-ms', 'fast')
+      expect(result.status).toBe(EXIT_USAGE)
+      expect(result.output).toContain('non-negative number')
+    })
+
+    it('on a negative --settle-ms', () => {
+      const result = runScript('--db', makeTempDbPath('ev'), '--settle-ms', '-1')
+      expect(result.status).toBe(EXIT_USAGE)
+      expect(result.output).toContain('non-negative number')
+    })
+
+    /**
      * The `ateam-8ml` remedy taken procedurally. Scanning into a store that
      * already exists would either inherit its crashed rows or silently reuse a
      * good load as if it were a fresh measurement; both produce a number whose
@@ -132,10 +156,10 @@ describe('evidence-run script', () => {
      */
     it('on a --db that already exists', () => {
       const dbPath = makeTempDbPath('ev')
-      const first = runScript('--db', dbPath, '--source', FIXTURE_CORPUS)
+      const first = runScript('--db', dbPath, '--source', FIXTURE_CORPUS, '--settle-ms', '0')
       expect(first.status).toBe(EXIT_OK)
 
-      const second = runScript('--db', dbPath, '--source', FIXTURE_CORPUS)
+      const second = runScript('--db', dbPath, '--source', FIXTURE_CORPUS, '--settle-ms', '0')
       expect(second.status).toBe(EXIT_USAGE)
       expect(second.output).toContain('already exists')
       expect(second.output).toContain('never been scanned')
@@ -144,7 +168,14 @@ describe('evidence-run script', () => {
 
   describe('accepts a clean run', () => {
     it('reporting both scans, the fence, and identical row counts', () => {
-      const result = runScript('--db', makeTempDbPath('ev'), '--source', FIXTURE_CORPUS)
+      const result = runScript(
+        '--db',
+        makeTempDbPath('ev'),
+        '--source',
+        FIXTURE_CORPUS,
+        '--settle-ms',
+        '0',
+      )
 
       expect(result.status).toBe(EXIT_OK)
       expect(result.output).toContain('all assertions held')
@@ -173,7 +204,14 @@ describe('evidence-run script', () => {
     })
 
     it('printing criterion 1 counts for an operator to check against find', () => {
-      const result = runScript('--db', makeTempDbPath('ev'), '--source', FIXTURE_CORPUS)
+      const result = runScript(
+        '--db',
+        makeTempDbPath('ev'),
+        '--source',
+        FIXTURE_CORPUS,
+        '--settle-ms',
+        '0',
+      )
 
       expect(result.status).toBe(EXIT_OK)
       // Seen and parsed are reported SEPARATELY — criterion 1 says collapsing
@@ -314,6 +352,82 @@ describe('evidence-run script', () => {
   })
 
   /**
+   * The settle check, added after evidence run #2 burned a full `--full` scan
+   * pair and failed criterion 3b because four transcripts across three
+   * projects were appended to mid-run.
+   *
+   * Driven through injected snapshots rather than by racing a real filesystem:
+   * a test that wrote files and hoped to catch them mid-sample would be
+   * timing-dependent, and a flaky test on a check whose job is to prevent
+   * misread evidence is worse than none.
+   */
+  describe('corpusIsSettled', () => {
+    it('reports a settled corpus when nothing moved', () => {
+      expect(compareMtimes(new Map([['a.jsonl', 1]]), new Map([['a.jsonl', 1]]))).toEqual([])
+    })
+
+    it('names a file whose mtime advanced — the append case from run #2', () => {
+      const changed = compareMtimes(new Map([['a.jsonl', 1]]), new Map([['a.jsonl', 2]]))
+      expect(changed).toEqual(['a.jsonl'])
+    })
+
+    it('names a file that appeared mid-sample', () => {
+      const changed = compareMtimes(
+        new Map([['a.jsonl', 1]]),
+        new Map([
+          ['a.jsonl', 1],
+          ['b.jsonl', 1],
+        ]),
+      )
+      expect(changed).toEqual(['b.jsonl'])
+    })
+
+    /**
+     * A vanished file is movement too. Checking only `after` against `before`
+     * would miss it — the loop over `before.keys()` is what catches it, and
+     * this is the test that proves that loop is not dead code.
+     */
+    it('names a file that disappeared mid-sample', () => {
+      const changed = compareMtimes(new Map([['a.jsonl', 1]]), new Map())
+      expect(changed).toEqual(['a.jsonl'])
+    })
+
+    /**
+     * End-to-end through `corpusIsSettled`, against a real directory whose
+     * contents change between the two samples. The walk is injected so the
+     * movement is deterministic — no sleeping, no racing.
+     */
+    it('reports settled when both samples see the same static file', () => {
+      const dir = makeTempDir('settle')
+      const file = writeTempFileIn(dir, 'a.jsonl', 'x')
+
+      const result = corpusIsSettled(dir, 0, () => [file])
+
+      expect(result.settled).toBe(true)
+      expect(result.changed).toEqual([])
+    })
+
+    it('reports NOT settled when a file appears between samples', () => {
+      const dir = makeTempDir('settle')
+      const stable = writeTempFileIn(dir, 'a.jsonl', 'x')
+      const appearing = writeTempFileIn(dir, 'b.jsonl', 'y')
+
+      // First sample sees one file, second sees two — the shape of a live
+      // session starting mid-run.
+      let call = 0
+      const movingWalk = () => {
+        call += 1
+        return call === 1 ? [stable] : [stable, appearing]
+      }
+
+      const result = corpusIsSettled(dir, 0, movingWalk)
+
+      expect(result.settled).toBe(false)
+      expect(result.changed).toEqual([appearing])
+    })
+  })
+
+  /**
    * The condition the 2026-08-06 procedure read straight past.
    *
    * WHAT THIS PROVES AND WHAT IT DOES NOT. The script reaches its
@@ -334,7 +448,7 @@ describe('evidence-run script', () => {
   describe('the partial-store signal the script asserts on', () => {
     it('survives a healthy-looking fence — stats exits 3 and names the unfinished run', () => {
       const dbPath = makeTempDbPath('ev')
-      const clean = runScript('--db', dbPath, '--source', FIXTURE_CORPUS)
+      const clean = runScript('--db', dbPath, '--source', FIXTURE_CORPUS, '--settle-ms', '0')
       expect(clean.status).toBe(EXIT_OK)
 
       // The store now has two FINISHED runs and one unfinished one. Both
