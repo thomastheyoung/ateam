@@ -787,6 +787,166 @@ export function parseCliFlags(argv: readonly string[]): {
 }
 
 /**
+ * `fingerprint extract`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
+ * comment. `--as-of` is the ONLY flag: see `parseFingerprintExtractArgs`'s
+ * doc comment for the full validation contract it exists to enforce.
+ */
+export const FINGERPRINT_EXTRACT_FLAG_SCHEMA = {
+  'as-of': { type: 'string' },
+} as const
+
+/**
+ * The effective, validated options `fingerprint extract` runs with.
+ *
+ * `asOf` is the single clock read in the whole extraction path
+ * (`ateam-cim.55`): `Date.now()`/`new Date()` are globals, so no
+ * `no-restricted-imports` rule inside `src/fingerprint/**` can catch a stray
+ * clock read there — the discipline that stands in for that missing lint
+ * rule is that `asOf` arrives as a PARAMETER, threaded from this one call
+ * site, and the pure zone never reads the clock itself. Every downstream
+ * consumer receives this value rather than reading the clock, which is what
+ * makes two extractions run with the same `--as-of` produce byte-identical
+ * output.
+ */
+export interface FingerprintExtractOptions {
+  /** Canonical ISO instant, always Z-suffixed, always exactly 24 chars. Inclusive UPPER bound. */
+  readonly asOf: string
+}
+
+/**
+ * Matches a bare `YYYY-MM-DD` date, structurally only — it does not rule out
+ * a nonexistent calendar date like `2026-02-31` or `2026-13-01`; that is
+ * `Number.isNaN(Date.parse(...))`'s job below, plus (for the specific case
+ * `Date.parse` does not itself catch — see this file's `parseAsOfFlag` doc
+ * comment) a Y/M/D round-trip check.
+ */
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/**
+ * Matches a full ISO instant: `YYYY-MM-DDTHH:MM:SS`, an optional
+ * fractional-seconds component of 1-3 digits, and a MANDATORY `Z` or
+ * `±HH:MM` offset. The offset is mandatory deliberately — an offset-less
+ * date-time string (`2026-08-01T00:00:00`) is exactly the `ateam-cim.13`
+ * failure mode: ECMA-262 parses that shape as LOCAL time, so the same flag
+ * value would mean a different instant on a machine in a different
+ * timezone, and `corpus scan run twice produces identical row counts` would
+ * hold on one machine but not across two.
+ */
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/
+
+const ACCEPTED_AS_OF_FORMATS =
+  '--as-of must be YYYY-MM-DD or a full ISO instant YYYY-MM-DDTHH:MM:SS(.sss)(Z|±HH:MM)'
+
+/**
+ * Parses and validates `--as-of`, the fixed shape `ateam-cim.13` describes
+ * for `--since`: this is the parser `--since` should have been, not a copy
+ * of the bug. `--since` (`parseScanArgs`, above) gates with a bare
+ * `Date.parse`, which accepts non-ISO input (`"March 5 2026"`, `"2026"`,
+ * `"2026-8-6"`) and is timezone-ambiguous for offset-less date-time forms.
+ * This function is deliberately NOT built the same way.
+ *
+ * THE NORMALIZATION CHAIN, and why it exists: the stored corpus timestamps
+ * (`prompts.timestamp` et al.) are ALL exactly 24-char `Z`-suffixed UTC —
+ * verified directly against the store (`select distinct length(timestamp)`
+ * returns only 24; zero rows lack a `Z`), and enforced upstream by
+ * `z.iso.datetime()` at the write boundary. Downstream, `asOf` is compared
+ * against those stored values with a LEXICOGRAPHIC string `<=` (ISO-8601's
+ * whole point is that lexicographic order equals chronological order, but
+ * ONLY for strings in the same canonical form — a mix of forms, or a
+ * non-canonical offset, breaks that property silently). So a `--as-of` value
+ * that reached the comparison in whatever form the user typed it — a
+ * date-only string, a non-Z offset, two vs. three fractional-second digits —
+ * would compare wrongly against the canonical stored strings even when the
+ * INSTANT it names is correct. Normalizing every accepted input to
+ * `new Date(v).toISOString()` (always `Z`-suffixed, always exactly 24 chars,
+ * always 3-digit milliseconds) is what makes the lexicographic compare
+ * sound. This function is the only place that normalization needs to
+ * happen, because every downstream consumer receives its output rather than
+ * re-parsing the original flag text.
+ *
+ * VALIDATION ORDER matters: a strict regex runs BEFORE `Date.parse`, not
+ * instead of it. The regex alone cannot catch a structurally-valid but
+ * real-world-impossible date — `2026-13-01` passes `\d{4}-\d{2}-\d{2}`
+ * structurally, and `2026-02-31` does too — so `Number.isNaN(Date.parse(v))`
+ * runs second to catch those. `Date.parse('2026-13-01')` is `NaN`, so that
+ * one is caught directly. `Date.parse('2026-02-31')` is NOT NaN, though —
+ * measured in this Node runtime, it silently ROLLS OVER to
+ * `2026-03-03T00:00:00.000Z`, the same overflow-into-next-month behavior
+ * `Date` gives `new Date(2026, 1, 31)`. Neither the regex nor a bare
+ * `Date.parse` rejects it, so the date-only branch additionally round-trips
+ * the parsed instant's UTC year/month/day back against the digits the regex
+ * itself captured; a mismatch means the input named a calendar date that
+ * does not exist, and is rejected.
+ *
+ * A bare `--as-of` with no value, an empty string, and a whitespace-only
+ * string are all `UsageError`, not a silent fall-through to "absent" — see
+ * `parseFingerprintExtractArgs`'s own doc comment for why "absent" has a
+ * different, deliberate meaning (the one clock read) that a mistyped flag
+ * must never be silently routed into.
+ */
+function parseAsOfFlag(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') {
+    throw new UsageError(`--as-of must not be empty: ${JSON.stringify(raw)}`)
+  }
+
+  const dateOnlyMatch = DATE_ONLY_RE.exec(trimmed)
+  if (dateOnlyMatch !== null) {
+    if (Number.isNaN(Date.parse(trimmed))) {
+      throw new UsageError(`${ACCEPTED_AS_OF_FORMATS}: ${JSON.stringify(raw)}`)
+    }
+    // End-of-day, inclusive: "--as-of 2026-08-06" means "through the 6th".
+    // Normalizing to START of day would silently drop every prompt from the
+    // 6th itself out of an inclusive upper-bound comparison.
+    const candidate = `${trimmed}T23:59:59.999Z`
+    const parsed = new Date(candidate)
+    const [, year, month, day] = dateOnlyMatch
+    const roundTrips =
+      String(parsed.getUTCFullYear()) === year &&
+      String(parsed.getUTCMonth() + 1).padStart(2, '0') === month &&
+      String(parsed.getUTCDate()).padStart(2, '0') === day
+    if (!roundTrips) {
+      // The case a bare Date.parse cannot catch: "2026-02-31" parses without
+      // NaN but silently rolls over into March. Rejecting it here is what
+      // `Number.isNaN(Date.parse(...))` alone does not do.
+      throw new UsageError(`${ACCEPTED_AS_OF_FORMATS}: ${JSON.stringify(raw)}`)
+    }
+    return parsed.toISOString()
+  }
+
+  if (INSTANT_RE.test(trimmed) && !Number.isNaN(Date.parse(trimmed))) {
+    // Canonicalizes the offset away: "+02:00" becomes "Z", "Z" with 1-2
+    // fractional digits becomes exactly 3 — see this function's doc comment
+    // for why the lexicographic compare downstream requires this.
+    return new Date(trimmed).toISOString()
+  }
+
+  throw new UsageError(`${ACCEPTED_AS_OF_FORMATS}: ${JSON.stringify(raw)}`)
+}
+
+/**
+ * Parses and validates `fingerprint extract` arguments.
+ *
+ * ALL validation happens here, before `src/fingerprint/**`'s extractor runs
+ * or any store opens — same discipline as every other `parse*Args` function
+ * in this file. `UsageError` here maps to exit code 2 at the CLI boundary,
+ * same as everywhere else in this module.
+ *
+ * `--as-of` absent → `new Date().toISOString()`. This is the ONE clock read
+ * in the whole extraction path — see `FingerprintExtractOptions`'s doc
+ * comment for why that matters. An explicit `--as-of` never reaches this
+ * branch; only "the flag was not given at all" does.
+ */
+export function parseFingerprintExtractArgs(argv: readonly string[]): FingerprintExtractOptions {
+  const { values } = runParseArgs(argv, FINGERPRINT_EXTRACT_FLAG_SCHEMA)
+
+  const asOf =
+    values['as-of'] === undefined ? new Date().toISOString() : parseAsOfFlag(values['as-of'])
+
+  return { asOf }
+}
+
+/**
  * `report first-run`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
  * comment.
  *

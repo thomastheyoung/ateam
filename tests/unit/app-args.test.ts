@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { buildArgsJson } from '../../src/app/reader-version.ts'
 import {
   DEFAULT_MACHINE_RUN_OUT,
+  FINGERPRINT_EXTRACT_FLAG_SCHEMA,
   FIRST_RUN_FLAG_SCHEMA,
   MACHINE_PASS_FLAG_SCHEMA,
   parseCliFlags,
+  parseFingerprintExtractArgs,
   parseFirstRunArgs,
   parseMachinePassArgs,
   parseReviewArgs,
@@ -782,5 +784,131 @@ describe('FIRST_RUN_FLAG_SCHEMA', () => {
     expect(Object.keys(FIRST_RUN_FLAG_SCHEMA).sort()).toEqual(
       ['blind', 'json', 'out', 'verify-refs'].sort(),
     )
+  })
+})
+
+/**
+ * `parseFingerprintExtractArgs` — the fixed shape `ateam-cim.13` describes
+ * for `--since`, not a copy of it. Every accepted-input case also gets
+ * checked against the "always 24 chars, always Z-suffixed" property, since
+ * that shape is what makes the downstream lexicographic string compare
+ * against stored (always 24-char, always Z-suffixed) timestamps sound.
+ */
+describe('parseFingerprintExtractArgs — --as-of', () => {
+  it('defaults to a 24-char, Z-suffixed instant that round-trips through toISOString when absent', () => {
+    // A clock read, so the exact value cannot be pinned — only its shape,
+    // and that it is itself already in canonical form.
+    const { asOf } = parseFingerprintExtractArgs([])
+    expect(asOf).toHaveLength(24)
+    expect(asOf.endsWith('Z')).toBe(true)
+    expect(new Date(asOf).toISOString()).toBe(asOf)
+  })
+
+  it('normalizes a date-only value to end-of-day UTC, pinned to a literal', () => {
+    // The decisive detail: "through the 6th", not "at the start of the 6th"
+    // — start-of-day would silently drop a whole day of prompts.
+    expect(parseFingerprintExtractArgs(['--as-of', '2026-08-06']).asOf).toBe(
+      '2026-08-06T23:59:59.999Z',
+    )
+  })
+
+  it('normalizes a Z-suffixed instant to canonical millisecond form', () => {
+    expect(parseFingerprintExtractArgs(['--as-of', '2026-08-06T12:00:00Z']).asOf).toBe(
+      '2026-08-06T12:00:00.000Z',
+    )
+  })
+
+  it('normalizes an offset instant to canonical UTC — proves normalization actually happens', () => {
+    // Without this, a stored-vs-input lexicographic compare would be wrong:
+    // "+02:00" is two hours ahead of the UTC instant the stored strings use.
+    expect(parseFingerprintExtractArgs(['--as-of', '2026-08-06T12:00:00+02:00']).asOf).toBe(
+      '2026-08-06T10:00:00.000Z',
+    )
+  })
+
+  it('rejects free-text dates as UsageError — this is exactly the ateam-cim.13 shape', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', 'March 5 2026'])).toThrow(UsageError)
+  })
+
+  it('rejects a bare year as UsageError', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', '2026'])).toThrow(UsageError)
+  })
+
+  it('rejects an unpadded date as UsageError', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', '2026-8-6'])).toThrow(UsageError)
+  })
+
+  it('rejects month 13 as UsageError', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', '2026-13-01'])).toThrow(UsageError)
+  })
+
+  it('rejects Feb 31 as UsageError — structurally valid, real-world invalid', () => {
+    // Date.parse('2026-02-31') does NOT return NaN in this runtime; it
+    // silently rolls over to 2026-03-03. The regex alone cannot catch this
+    // either (both fields are within \d{2}), so this is the case that
+    // proves the Y/M/D round-trip check is doing real work, not the regex
+    // or Number.isNaN(Date.parse(...)) alone.
+    expect(() => parseFingerprintExtractArgs(['--as-of', '2026-02-31'])).toThrow(UsageError)
+  })
+
+  it('rejects an empty string as UsageError, not a silent default', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', ''])).toThrow(UsageError)
+  })
+
+  it('rejects a whitespace-only string as UsageError, not a silent default', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', '   '])).toThrow(UsageError)
+  })
+
+  it('rejects an arbitrary non-date string as UsageError', () => {
+    expect(() => parseFingerprintExtractArgs(['--as-of', 'not-a-date'])).toThrow(UsageError)
+  })
+
+  it('rejects a bare --as-of with no value as UsageError', () => {
+    // node:util's parseArgs under strict:true throws when a string-typed
+    // flag is given with nothing after it (or the next token looks like
+    // another flag) — runParseArgs's TypeError->UsageError translation.
+    expect(() => parseFingerprintExtractArgs(['--as-of'])).toThrow(UsageError)
+  })
+
+  it('every rejected case throws specifically UsageError, not just any error', () => {
+    const rejected = [
+      'March 5 2026',
+      '2026',
+      '2026-8-6',
+      '2026-13-01',
+      '2026-02-31',
+      '',
+      '   ',
+      'not-a-date',
+    ]
+    for (const value of rejected) {
+      try {
+        parseFingerprintExtractArgs(['--as-of', value])
+        throw new Error(`expected --as-of ${JSON.stringify(value)} to throw`)
+      } catch (error) {
+        expect(error, value).toBeInstanceOf(UsageError)
+      }
+    }
+  })
+
+  it('output is always exactly 24 characters and Z-suffixed, across every accepted input', () => {
+    const accepted = ['2026-08-06', '2026-08-06T12:00:00Z', '2026-08-06T12:00:00+02:00']
+    for (const value of accepted) {
+      const { asOf } = parseFingerprintExtractArgs(['--as-of', value])
+      expect(asOf, value).toHaveLength(24)
+      expect(asOf.endsWith('Z'), value).toBe(true)
+    }
+  })
+})
+
+describe('parseFingerprintExtractArgs — unknown flags', () => {
+  it('rejects an unknown flag as UsageError', () => {
+    expect(() => parseFingerprintExtractArgs(['--unknown-flag'])).toThrow(UsageError)
+  })
+})
+
+describe('FINGERPRINT_EXTRACT_FLAG_SCHEMA', () => {
+  it('declares exactly the one flag parseFingerprintExtractArgs validates', () => {
+    expect(Object.keys(FINGERPRINT_EXTRACT_FLAG_SCHEMA).sort()).toEqual(['as-of'])
   })
 })

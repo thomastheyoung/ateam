@@ -43,6 +43,23 @@ import type { Prompt } from '../domain/corpus.ts'
  */
 declare const validated: unique symbol
 
+/**
+ * How many claims the scoring sheet renders, from success criterion 7: "For
+ * each of the TOP SIX measured standing preferences, the report gives
+ * restatement count, session span, day span, and project count."
+ *
+ * Pre-registered — it is in the spec and in `ateam-3a1`'s planning ruling
+ * ("Store ALL qualifying patterns; render top six"), both committed before
+ * any claim had been rendered or scored. Rendering every qualifying claim
+ * instead was an omission, not a decision.
+ *
+ * It is not merely cosmetic: the number of rendered claims IS the denominator
+ * of the >=70%-true gate, so it decides how many false verdicts the report can
+ * absorb. That is precisely why it may only be set by a commit predating the
+ * measurement it gates.
+ */
+export const MAX_RENDERED_CLAIMS = 6
+
 export type ValidatedClaim = Claim & { readonly [validated]: true }
 
 export interface ValidatedCategoryClaims {
@@ -556,7 +573,27 @@ export function buildReportModel(
   decoys: readonly ValidatedDecoy[],
   headerBase: Omit<ReportHeader, 'decoysPresent'>,
 ): ReportModel {
-  const allClaims = categories.flatMap((cc) => cc.claims)
+  // THE TOP-SIX CAP. Criterion 7 says "for each of the TOP SIX measured
+  // standing preferences, THE REPORT GIVES ..." — the constraint is on the
+  // report, and the storage clause beside it is separate and unbounded, so
+  // the cap belongs HERE and never in the extractor. `FingerprintPayload` and
+  // `baseline_metrics` keep every qualifying pattern, because the baseline's
+  // whole purpose is a durable control group; only the scoring sheet is
+  // capped.
+  //
+  // The claims arrive already ranked by the extractor (sessions desc,
+  // projects desc, slug asc — total and deterministic), so `slice` takes the
+  // genuine top six rather than an arbitrary six. That coupling is worth
+  // naming: with a cap in place the extractor's SORT ORDER becomes part of
+  // the scoring instrument, so changing that ordering changes which claims a
+  // human ever sees, and is a protocol-visible change rather than an internal
+  // refactor.
+  //
+  // Fewer than six render as however many qualified — the ruling is emit
+  // fewer LOUDLY, never hard-fail, because a hard failure creates pressure to
+  // pad the catalogue with weak patterns and that corrupts the
+  // pre-registration.
+  const allClaims = categories.flatMap((cc) => cc.claims).slice(0, MAX_RENDERED_CLAIMS)
   const merged = mergeDecoys(allClaims, decoys)
   return {
     header: { ...headerBase, decoysPresent: decoys.length > 0 },

@@ -3,6 +3,7 @@ import type { Claim, Decoy, Evidence, EvidenceRef } from '../../src/domain/claim
 import { asProjectDir, asRecordUuid, asSessionId } from '../../src/domain/ids.ts'
 import type { Prompt } from '../../src/domain/corpus.ts'
 import {
+  MAX_RENDERED_CLAIMS,
   allRefsVerified,
   buildReportModel,
   mergeDecoys,
@@ -318,6 +319,72 @@ describe('buildReportModel', () => {
     expect(model.open).toHaveLength(1)
     expect(model.blind[0]?.claim.id).toBe(claim.id)
     expect(model.header.decoysPresent).toBe(false)
+  })
+
+  /**
+   * THE TOP-SIX CAP — criterion 7 says "for each of the TOP SIX measured
+   * standing preferences, THE REPORT GIVES ...".
+   *
+   * This is not a cosmetic limit: the number of rendered claims IS the
+   * denominator of the >=70%-true gate, so it decides how many false verdicts
+   * the sheet can absorb (at six, one; at eight, two). An uncapped render was
+   * shipping every qualifying claim, and NOTHING failed when the cap was
+   * removed entirely — verified by mutation before this test was written.
+   */
+  it('renders at most MAX_RENDERED_CLAIMS, dropping the lowest-ranked, in BOTH passes', () => {
+    const eight = Array.from({ length: 8 }, (_, i) => validClaim({ id: `rank-${String(i)}` }))
+    const validated = validateClaims([{ category: 'standing-preferences', claims: eight }])
+    if (!validated.ok) throw new Error('fixture invalid')
+    const model = buildReportModel(validated.categories, [], {
+      revisionId: 1,
+      asOf: '2026-08-01',
+      extractorVersion: 'v1',
+      payloadSha256: 'deadbeef',
+      ratesVersion: 'rates-1',
+    })
+
+    expect(MAX_RENDERED_CLAIMS).toBe(6)
+    expect(model.blind).toHaveLength(MAX_RENDERED_CLAIMS)
+    expect(model.open).toHaveLength(MAX_RENDERED_CLAIMS)
+
+    // The claims kept are the FIRST six in the order the extractor ranked
+    // them (sessions desc, projects desc, slug asc), not an arbitrary six.
+    // Asserting the exact ids — rather than only the length — is what
+    // distinguishes `slice(0, 6)` from `slice(2, 8)` or a filter.
+    expect(model.open.map((pc) => pc.claim.id)).toEqual([
+      'rank-0',
+      'rank-1',
+      'rank-2',
+      'rank-3',
+      'rank-4',
+      'rank-5',
+    ])
+    // The dropped ones are absent from BOTH passes: a claim withheld from the
+    // sheet but still scoreable blind would put the two passes on different
+    // denominators.
+    expect(model.blind.map((pc) => pc.claim.id)).not.toContain('rank-6')
+    expect(model.open.map((pc) => pc.claim.id)).not.toContain('rank-7')
+  })
+
+  it('renders every claim when fewer than the cap qualify — emit fewer, never pad', () => {
+    // The floor case, asserted explicitly. Without it, a mutant that always
+    // rendered exactly six (padding, or slicing a longer list into place)
+    // would pass the cap test above. The ruling is "fewer than six qualify ->
+    // emit fewer, LOUDLY", because hard-failing creates pressure to pad the
+    // catalogue with weak patterns and that corrupts the pre-registration.
+    const three = Array.from({ length: 3 }, (_, i) => validClaim({ id: `only-${String(i)}` }))
+    const validated = validateClaims([{ category: 'standing-preferences', claims: three }])
+    if (!validated.ok) throw new Error('fixture invalid')
+    const model = buildReportModel(validated.categories, [], {
+      revisionId: 1,
+      asOf: '2026-08-01',
+      extractorVersion: 'v1',
+      payloadSha256: 'deadbeef',
+      ratesVersion: 'rates-1',
+    })
+
+    expect(model.open).toHaveLength(3)
+    expect(model.blind).toHaveLength(3)
   })
 })
 

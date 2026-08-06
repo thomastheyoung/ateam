@@ -215,7 +215,12 @@ export function fingerprintExtractUsage(): string {
     '',
     '  Run extraction, write a new CoW revision. Never overwrites.',
     '',
-    '  --as-of   Only consider prompts at or before this ISO date. Defaults to now.',
+    '  --as-of   Only consider prompts at or before this instant (inclusive upper',
+    '            bound). A date-only value (YYYY-MM-DD) means through the END of',
+    '            that day (23:59:59.999 UTC), not the start — otherwise every',
+    '            prompt from that day would be silently dropped. A full ISO',
+    '            instant (with Z or a numeric offset) is normalized to canonical',
+    '            UTC. Defaults to now.',
   ].join('\n')
 }
 
