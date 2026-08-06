@@ -260,10 +260,14 @@ async function runLabelMachinePass(
     switch (result.mode) {
       case 'dry-run':
         // Spawns nothing and prints no prompt text — the operator approves a
-        // COUNT and a COST, not a payload. `dryRunClassify` in the SDK client
-        // is deliberately NOT reached: it console.logs every prompt in full
-        // and makes a countTokens call per item, i.e. it transmits the very
-        // data it is asking permission to transmit (ateam-cim.44).
+        // COUNT and a COST, not a payload. No classifier is constructed on
+        // this arm at all. There used to be a second, `Classifier`-level dry
+        // run (`dryRunClassify` in the SDK client) that this path deliberately
+        // did NOT reach, because it console.logged every prompt in full and
+        // made a countTokens call per item — transmitting the very data it was
+        // asking permission to transmit. It has since been deleted rather than
+        // fixed (ateam-cim.44; see `ClassifyOptions`'s doc comment in
+        // `llm/types.ts`), so this arm is now the only dry-run path there is.
         process.stdout.write(
           [
             `machine-pass DRY RUN — nothing sent, nothing written`,

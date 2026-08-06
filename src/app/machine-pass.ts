@@ -290,10 +290,14 @@ function crossCheckAndBuildBatch(
  *
  * DRY RUN IS LOCAL AND SPAWNS NOTHING: `options.dryRun` returns before the
  * classifier is touched at all — zero calls, not a call that happens to
- * short-circuit inside `classify()`. `dryRunClassify` (client.ts) is
- * deliberately NOT used here: it returns zero labels, so a caller that fed
- * its output to `computeFeedbackRateBand` would divide 0/0 = NaN, which
- * `computeFeedbackRateBand` throws on (`agreement.ts:60`). Reports item
+ * short-circuit inside `classify()`. There used to be a second,
+ * `Classifier`-level dry run (`dryRunClassify` in client.ts) that this
+ * function deliberately did NOT call: it returned zero labels, so a caller
+ * that fed its output to `computeFeedbackRateBand` would divide 0/0 = NaN,
+ * which `computeFeedbackRateBand` throws on (`agreement.ts:60`) — and it was
+ * unsafe besides, so it was deleted rather than kept as an alternative
+ * (ateam-cim.44; see `ClassifyOptions`'s doc comment in `llm/types.ts`).
+ * This arm is now the only dry-run path there is. Reports item
  * count, `sourcePath`, `sampleSha256`, the requested model, and an estimated
  * cost at $0.0076/item (measured, ateam-cim.41's wave-2 comment — half the
  * original $0.0172 estimate, because `--system-prompt` replaces rather than

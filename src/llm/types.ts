@@ -12,6 +12,25 @@ import type { MachineLabel, PromptBatch, TokenUsage } from '../domain/index.ts'
  * the machinery the measured cost profile says matters: the local pipeline is
  * ~5-7s for 1.2GB, while one classification run over 2,000 prompts takes
  * minutes. See ADR-0002.
+ *
+ * `ClassifyOptions` PREVIOUSLY carried a `dryRun?: boolean` field. It was
+ * deleted (ateam-cim.44), not hardened, because it was a false safety promise
+ * on a live interface: `createCliClassifier` (cli-classifier.ts), the ONLY
+ * wired `Classifier` implementation, silently ignored it — a caller setting
+ * `dryRun: true` against the transport actually in use got a real,
+ * fully-billed, fully-transmitted classification run with no warning. The one
+ * implementation that read the flag (`dryRunClassify` in client.ts, over
+ * `createLiveClassifier`) was unreachable in production (no `ANTHROPIC_API_KEY`,
+ * `createClassifierFor`'s `anthropic-api` arm throws "not yet implemented")
+ * AND unsafe even in principle: it called `countTokens` with each item's full
+ * prompt text as the message body, i.e. it transmitted the very content it was
+ * asking permission to transmit, plus `console.log`'d that same text outside
+ * the repo's Logger. There is no local, zero-network, zero-log dry-run path
+ * through this interface — `label machine-pass --dry-run` gets that property
+ * today by never constructing a `Classifier` at all (see
+ * `runMachinePass`/`app/machine-pass.ts`). If `anthropic-api` is ever wired,
+ * a real dry-run belongs there as an explicit, reviewed addition — not by
+ * resurrecting this field.
  */
 
 export interface ClassifyOptions {
@@ -23,8 +42,6 @@ export interface ClassifyOptions {
   readonly escalateBelowConfidence?: number
   readonly maxConcurrency?: number
   readonly maxTokens?: number
-  /** Print the exact payload and a cost estimate; send nothing. */
-  readonly dryRun?: boolean
 }
 
 /**

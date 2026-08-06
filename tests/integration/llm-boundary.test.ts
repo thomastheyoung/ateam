@@ -49,22 +49,41 @@ describe('createLiveClassifier — network boundary', () => {
     )
   })
 
-  it('dry-run also reaches for the network via countTokens, and is equally blocked', async () => {
-    // dry-run's entire purpose is "reviewable before spending money" — that
-    // guarantee is worthless if dry-run itself could quietly call the API.
-    // countTokens is real API usage (unbilled as inference, but still a
-    // network call), so it must be stopped by the same fetch stub.
-    const classifier = createLiveClassifier(noRetryClient())
-    const batch: PromptBatch = {
-      sourcePath: fixturePath('llm', '<integration-test>'),
-      items: [{ id: 'p1', text: 'x' }],
-    }
-    await expect(
-      classifier.classify(batch, { model: 'claude-haiku-4-5', dryRun: true }),
-    ).rejects.toSatisfy(
-      (error: unknown) => error instanceof Error && error.cause instanceof NetworkForbiddenError,
-    )
-  })
+  // THERE WAS A SECOND TEST HERE, and it is deliberately not replaced in kind.
+  //
+  // It passed `{ dryRun: true }` and asserted that `dryRunClassify`
+  // (client.ts) was blocked by the same fetch stub. That function is gone
+  // (ateam-cim.44): a dead path — unreachable in production, since the wired
+  // transport is `createCliClassifier`, which never called it — whose own
+  // "dry run" made real `countTokens` calls and logged full prompt text, i.e.
+  // it performed the very act it claimed to gate. See `ClassifyOptions`'s doc
+  // comment in `llm/types.ts` for why it was deleted rather than hardened.
+  //
+  // The property that test protected — "a live-client call cannot reach the
+  // network under test" — is NOT lost: the test above asserts exactly it, on
+  // the only entry point that remains now that `ClassifyOptions.dryRun` is
+  // gone.
+  //
+  // BE PRECISE ABOUT WHY THAT TEST PASSES, because the obvious summary is
+  // wrong. `checkCacheMinimum` is NOT an unconditional boundary: `classify()`
+  // guards it with `warnedModels` (client.ts), so it runs at most once per
+  // model per classifier instance, and it returns early WITHOUT a network
+  // call for any model absent from `CACHE_MINIMUM_TOKENS` (client.ts). The
+  // test above therefore pins the FIRST call for a LISTED model; a second
+  // call on the same instance, or any call for an unlisted model, reaches the
+  // network through the per-item classification loop instead. Both paths are
+  // blocked by the same fetch stub, but they are different paths, and a
+  // reader who believes the guard is unconditional could weaken the test
+  // above on the strength of a guarantee that does not exist.
+  //
+  // A replacement test targeting `checkCacheMinimum` was written and then
+  // removed as a DUPLICATE — same construction, same call, same
+  // `NetworkForbiddenError`-as-cause assertion as the test above, differing
+  // only in a string literal. Two tests asserting one property do not double
+  // the coverage; they make one check look like two, so a reader counting
+  // tests over-estimates what is pinned. If a second `classify()` entry point
+  // ever appears, THAT is when a second boundary test earns its place —
+  // pinned to the new path, not to this one.
 })
 
 describe('PromptBatch — the structural network boundary', () => {

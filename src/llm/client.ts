@@ -87,52 +87,6 @@ function usageShowsCacheActivity(usage: TokenUsage): boolean {
   return usage.cacheCreation > 0 || usage.cacheRead > 0
 }
 
-/**
- * `dryRun: true` sends nothing. It prints the exact payload that WOULD be
- * sent — the taxonomy system prompt plus every item's id and text — and a
- * token-count-based cost estimate, via `countTokens`, which is real API
- * usage but not billed as inference. This is the reviewable-before-sending
- * half of the network boundary: a caller can inspect precisely what is
- * about to leave the machine before committing spend.
- */
-async function dryRunClassify(
-  client: Anthropic,
-  batch: PromptBatch,
-  options: ClassifyOptions,
-): Promise<ClassifyResult> {
-  const maxTokens = options.maxTokens ?? CLASSIFICATION_MAX_TOKENS
-
-  console.log(
-    `[llm/client] DRY RUN — ${String(batch.items.length)} item(s) from ${batch.sourcePath}, model=${options.model}`,
-  )
-  let estimatedInputTotal = 0
-  for (const item of batch.items) {
-    console.log(`  id=${item.id} text=${JSON.stringify(item.text)}`)
-    const count = await client.messages.countTokens({
-      model: options.model,
-      system: TAXONOMY_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: item.text }],
-    })
-    estimatedInputTotal += count.input_tokens
-  }
-
-  const estimatedUsage: TokenUsage = {
-    input: estimatedInputTotal,
-    output: 0,
-    cacheCreation: 0,
-    cacheRead: 0,
-  }
-  console.log(
-    `[llm/client] DRY RUN estimate — ${String(estimatedInputTotal)} input tokens across ${String(batch.items.length)} request(s), max_tokens=${String(maxTokens)} output cap each. No requests sent.`,
-  )
-
-  return {
-    labels: [],
-    failures: [],
-    cost: { requests: 0, usage: estimatedUsage, byModel: {}, cacheHit: false },
-  }
-}
-
 export function createLiveClassifier(anthropic?: Anthropic): Classifier {
   const client = anthropic ?? new Anthropic()
   let totalUsage = ZERO_USAGE
@@ -291,10 +245,6 @@ export function createLiveClassifier(anthropic?: Anthropic): Classifier {
         await checkCacheMinimum(client, options.model, (message) => {
           console.warn(`[llm/client] ${message}`)
         })
-      }
-
-      if (options.dryRun === true) {
-        return await dryRunClassify(client, batch, options)
       }
 
       const concurrency = options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY
