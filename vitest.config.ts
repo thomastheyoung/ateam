@@ -239,6 +239,73 @@ export default defineConfig({
         // quarantine.ts's entry gives.
         'src/fingerprint/boilerplate.ts': { lines: 100, branches: 100, functions: 100 },
         'src/fingerprint/quarantine.ts': { lines: 100, branches: 95, functions: 100 },
+        // `src/fingerprint/standing-preferences.ts` (ateam-3a1, W1 half 2,
+        // agent B's span/session primitives — `toMatchablePrompts`,
+        // `matchSpans`, `toSessionFacts`/`isSubstantive` — plus agent C's
+        // counting/claim-assembly layer appended to the same file —
+        // `countRestatement`, `toClaim`, `toBaselineMetric`, and their
+        // private helpers). Same "plausible wrong answer, not a crash"
+        // argument as its two siblings above: a wrong span here silently
+        // poisons an evidence quote downstream (no throw — `report
+        // --verify-refs` re-matches by substring), a concatenate-then-search
+        // bug in `matchSpans` fabricates a match for text that never
+        // appeared contiguously, a first-seen/last-seen bug in
+        // `toSessionFacts` produces a wrong session timestamp only when the
+        // input happens not to already be in timestamp order, and (agent
+        // C's layer) a `substantiveTotal - restatedSessions` tautology in
+        // `countRestatement` or an independent re-derivation in
+        // `toBaselineMetric` would each pass a naive test suite while being
+        // wrong on the live corpus — see that layer's own doc comments.
+        //
+        // Lines/functions armed at 100, branches at 95 — measured directly
+        // against this codebase before arming (agent B's baseline):
+        // 100/100/100 stmts/functions/lines, one uncovered branch (the `??
+        // []` fallback in `toMatchablePrompts`, where `boilerplateSpansByUuid`
+        // is built from the exact same `prompts` array being mapped over, so
+        // a lookup miss is unreachable by construction).
+        //
+        // Re-measured after agent C's layer landed: 100/96.96/100/100
+        // (stmts/branch/func/lines) — branches still clear 95 with headroom.
+        // The one ADDITIONAL uncovered branch is `enclosingMatchableSpan`'s
+        // `found ?? { start: match.start, end: match.end }` fallback: `found`
+        // is `prompt.matchable.find(...)` locating the matchable span that
+        // contains a match `matchSpans` itself produced, and `matchSpans`
+        // only ever emits spans measured within one of `prompt.matchable`'s
+        // own entries (see that function's doc comment) — so, precisely like
+        // `toMatchablePrompts`'s `?? []` above, the fallback is unreachable
+        // by construction, not undertested real behavior. Same
+        // `noUncheckedIndexedAccess`-shaped defensive-guard exemption
+        // `quarantine.ts`'s entry above documents — forcing 100 here would
+        // require a test that cannot fail rather than one that catches a
+        // real regression.
+        //
+        // Re-measured again after the PE-review fixes to `selectEvidenceRefs`
+        // (dominant-project showcase pass, ateam-3a1 follow-up): 100/97.29/
+        // 100/100. `dominantProject` and the showcase lookup in
+        // `selectEvidenceRefs` were both written to AVOID introducing new
+        // unreachable branches rather than to accept and document more of
+        // them — `dominantProject` finds its winner by iterating
+        // `sessionsByProject` directly instead of re-walking `sorted` and
+        // re-looking-up each entry (which would need its own `?? 0` for a
+        // lookup that can never miss), and the showcase's two nested
+        // `undefined` checks collapse into one (`dominant === undefined ?
+        // undefined : sorted.find(...)`) because `sorted.find` can only fail
+        // when `dominant` already did. Still exactly the two pre-existing
+        // unreachable branches (`toMatchablePrompts`'s `?? []`,
+        // `enclosingMatchableSpan`'s `?? {...}`) documented above.
+        'src/fingerprint/standing-preferences.ts': { lines: 100, branches: 95, functions: 100 },
+        // AGENT A's pre-registration catalogue (this commit): DATA-ONLY
+        // modules, so "100% coverage" here means only "the module evaluates
+        // without throwing" — there is no branch logic to exercise, by the
+        // same design argument the catalogue's own doc comment gives against
+        // regex/predicate fields. Armed at 100/100/100 anyway, matching
+        // boilerplate.ts's precedent immediately above: a data module with
+        // zero branches trivially clears 100% branch coverage the first time
+        // any test imports it, so pinning below 100 would not buy headroom
+        // for anything real, only mask an import that silently stopped
+        // happening.
+        'src/fingerprint/catalogue.ts': { lines: 100, branches: 100, functions: 100 },
+        'src/fingerprint/extractor-version.ts': { lines: 100, branches: 100, functions: 100 },
         // `report first-run`'s three app-layer modules (ateam-x7i): claim
         // validation/blind projection/ref verification, the pure renderer,
         // and the exit-code mapping. Same "plausible wrong answer, not a
@@ -265,6 +332,23 @@ export default defineConfig({
         'src/app/first-run.ts': { lines: 90, branches: 90, functions: 90 },
         'src/app/first-run-render.ts': { lines: 90, branches: 90, functions: 90 },
         'src/app/first-run-exit.ts': { lines: 90, branches: 90, functions: 90 },
+        // `fingerprint extract`'s use-case layer (agent E, W2): the refusal
+        // ordering (partial-store, then empty-corpus, then the
+        // lastScanRunId invariant), the asOf-before-boilerplate population
+        // filter, the singular category choke point, and the deterministic
+        // claim sort. Same "plausible wrong answer, not a crash" argument as
+        // `sample.ts`/`first-run.ts` above: a swapped refusal order silently
+        // writes a permanent revision over a truncated corpus, and a
+        // transposed category string (`'standing-preference'` vs.
+        // `'standing-preferences'`) is a valid string for the WRONG union on
+        // both sides, so only a runtime check — not the type system — can
+        // catch it (see `app-fingerprint-extract.test.ts`'s dedicated
+        // transposition test). Measured directly against this codebase
+        // before arming, per this block's own discipline: 100/100/100/100
+        // (stmts/branch/func/lines). Armed at 90/90/90, matching
+        // `sample.ts`'s precedent, to leave headroom rather than pin the
+        // freshly-measured ceiling.
+        'src/app/fingerprint-extract.ts': { lines: 90, branches: 90, functions: 90 },
         lines: 70,
         branches: 70,
         functions: 70,
