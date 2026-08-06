@@ -67,6 +67,8 @@ const BASE_STATS: CorpusStats = {
   },
   lastScanRunId: 42,
   lastScanFinishedAt: '2026-08-04T12:00:00.000Z',
+  // Clean store by default (`ateam-2y8`).
+  unfinishedScanRuns: 0,
 }
 
 /** Builds a real `corpus stats --json` payload the way the CLI actually does. */

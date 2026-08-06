@@ -1062,6 +1062,16 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
     )
     .get()
 
+  // The COMPLEMENT of the query above, and deliberately not derived from it —
+  // see `CorpusStats.unfinishedScanRuns` (store/types.ts) for why a store can
+  // have a healthy-looking `lastScanRunId` and still be partial. `ateam-2y8`.
+  const unfinishedScanRuns =
+    db
+      .prepare<[], { readonly c: number }>(
+        'SELECT count(*) AS c FROM scan_runs WHERE finished_at IS NULL',
+      )
+      .get()?.c ?? 0
+
   return {
     filesSeen,
     filesParsed,
@@ -1079,6 +1089,7 @@ function computeCorpusStats(db: Database.Database): CorpusStats {
     branchStats,
     lastScanRunId: lastFinishedRun?.id ?? null,
     lastScanFinishedAt: lastFinishedRun?.finished_at ?? null,
+    unfinishedScanRuns,
   }
 }
 

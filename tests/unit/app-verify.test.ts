@@ -3,6 +3,8 @@ import { runVerify } from '../../src/app/verify.ts'
 import { renderVerify } from '../../src/app/verify-render.ts'
 import type { CheckId, VerifyDeps } from '../../src/app/verify-types.ts'
 import { renderStats } from '../../src/app/stats.ts'
+import { verifyExitCode } from '../../src/app/verify-exit.ts'
+import { EXIT_CHECK_FAILED } from '../../src/domain/errors.ts'
 import { RATES_VERSION } from '../../src/domain/tokens.ts'
 import { silentLogger } from '../../src/domain/logging.ts'
 import type { CorpusStats } from '../../src/store/types.ts'
@@ -186,6 +188,10 @@ function baselineStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
     },
     lastScanRunId: 10,
     lastScanFinishedAt: '2026-08-04T12:00:00.000Z',
+    // A clean store by default (`ateam-2y8`) — a nonzero value here would
+    // make EVERY test in this file hit the `partial-store` invalidity path
+    // and stop exercising the per-check logic they exist to test.
+    unfinishedScanRuns: 0,
     ...overrides,
   }
 }
@@ -1156,6 +1162,117 @@ describe('runVerify: empty-corpus invalidity', () => {
 
     expect(report.invalidity.filter((i) => i.reason === 'empty-corpus')).toEqual([])
     expect(report.checks['find-agreement-files'].status).toBe('fail')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Run-invalidity: partial-store (ateam-2y8)
+// ---------------------------------------------------------------------------
+
+describe('runVerify: partial-store invalidity', () => {
+  it('is populated when snapshot A reports an unfinished scan run', () => {
+    const root = makeTempDir('verify-partial-store')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, {}, baselineStats({ unfinishedScanRuns: 1 })))
+
+    const found = report.invalidity.filter((i) => i.reason === 'partial-store')
+    expect(found).toHaveLength(1)
+    // The detail must name the SNAPSHOT and the actual shortfall, because an
+    // operator holding two snapshots has to know which one to re-produce.
+    expect(found[0]?.detail).toContain('snapshot A')
+    expect(found[0]?.detail).toContain('1 scan run(s)')
+  })
+
+  it('is absent for the clean baseline fixture', () => {
+    // Guards the direction that matters most for a gate: firing on a healthy
+    // store would make every future verify run read as invalid, and the
+    // cheapest way to "fix" that is to stop reading the field.
+    const root = makeTempDir('verify-clean-store')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root))
+    expect(report.invalidity.filter((i) => i.reason === 'partial-store')).toEqual([])
+  })
+
+  it('fires on snapshot B as well, and reports the two separately', () => {
+    // Check 8 compares A against B, so a partial B voids that comparison
+    // exactly as a partial A voids the rest. Two entries, not one merged
+    // finding: they are two artifacts an operator re-produces separately.
+    const root = makeTempDir('verify-partial-store-b')
+    buildBaselineCorpus(root)
+    const report = runVerify(
+      realDeps(root, {
+        statsJson: statsJsonFor(baselineStats({ unfinishedScanRuns: 2 })),
+        statsJsonB: statsJsonFor(baselineStats({ lastScanRunId: 11, unfinishedScanRuns: 1 })),
+      }),
+    )
+
+    const found = report.invalidity.filter((i) => i.reason === 'partial-store')
+    expect(found).toHaveLength(2)
+    expect(found[0]?.detail).toContain('snapshot A')
+    expect(found[1]?.detail).toContain('snapshot B')
+  })
+
+  it('does not fire for snapshot B when only A is partial', () => {
+    // Pins the B clause's `statsB !== undefined &&` guard AND its use of
+    // `statsB` rather than `stats`: a copy-paste that re-read snapshot A in
+    // the B clause would emit two entries here and pass the test above.
+    const root = makeTempDir('verify-partial-store-a-only')
+    buildBaselineCorpus(root)
+    const report = runVerify(
+      realDeps(root, {
+        statsJson: statsJsonFor(baselineStats({ unfinishedScanRuns: 1 })),
+        statsJsonB: statsJsonFor(baselineStats({ lastScanRunId: 11 })),
+      }),
+    )
+
+    const found = report.invalidity.filter((i) => i.reason === 'partial-store')
+    expect(found).toHaveLength(1)
+    expect(found[0]?.detail).toContain('snapshot A')
+  })
+
+  it('is emitted BEFORE the downstream reasons it explains', () => {
+    // Order is a readability contract, not an accident (see
+    // `computeInvalidity`'s doc comment). A renderer prints this array in
+    // order, and a partial store is the CAUSE of the symptoms below it —
+    // leading with a symptom would recreate, at run level, the misdirection
+    // this issue is about at check level.
+    //
+    // Two snapshots that share a lastScanRunId ALSO trigger
+    // `snapshots-not-distinct-runs`, so this fixture produces both reasons
+    // and can assert their relative position.
+    const root = makeTempDir('verify-partial-store-order')
+    buildBaselineCorpus(root)
+    const report = runVerify(
+      realDeps(root, {
+        statsJson: statsJsonFor(baselineStats({ unfinishedScanRuns: 1 })),
+        statsJsonB: statsJsonFor(baselineStats({ unfinishedScanRuns: 1 })),
+      }),
+    )
+
+    const reasons = report.invalidity.map((i) => i.reason)
+    expect(reasons).toContain('partial-store')
+    expect(reasons).toContain('snapshots-not-distinct-runs')
+    expect(reasons.indexOf('partial-store')).toBeLessThan(
+      reasons.indexOf('snapshots-not-distinct-runs'),
+    )
+  })
+
+  it('drives a non-zero exit code even when the checks themselves would pass', () => {
+    // THE POINT OF THE WHOLE FIX, stated as the property that was violated:
+    // on the real ateam-2y8 store, `corpus stats` exited 0 and verify's
+    // diagnoses blamed three defects that did not exist. Here the corpus and
+    // the snapshot agree perfectly — every check passes — and the run must
+    // STILL refuse to certify, because the numbers came from a truncated
+    // load. A guard that only fired when a check already failed would add
+    // nothing, since a failing check already exits 3.
+    const root = makeTempDir('verify-partial-store-exit')
+    buildBaselineCorpus(root)
+    const report = runVerify(realDeps(root, {}, baselineStats({ unfinishedScanRuns: 1 })))
+
+    for (const outcome of Object.values(report.checks)) {
+      expect(outcome.status).not.toBe('fail')
+    }
+    expect(verifyExitCode(report)).toBe(EXIT_CHECK_FAILED)
   })
 })
 

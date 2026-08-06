@@ -201,6 +201,22 @@ const StatsBody = z.looseObject({
   // a different, unintended thing from the payload's actual `null`.
   lastScanRunId: NonNegativeInt.nullable(),
   lastScanFinishedAt: z.string().nullable(),
+  // `ateam-2y8`. Count of `scan_runs` rows with a NULL `finished_at`; nonzero
+  // means the snapshot describes a PARTIAL store (see
+  // `CorpusStats.unfinishedScanRuns`, store/types.ts).
+  //
+  // REQUIRED, not `.optional()`, and the distinction is the point. `StatsBody`
+  // is a `looseObject`, so an undeclared field would pass through silently and
+  // read back as `undefined` — indistinguishable, at every call site, from a
+  // genuine zero. That is the same strip-vs-absent confusion `ateam-i70`
+  // filed against `AnomalyCountsSchema`, and it would be worse here: the
+  // failure mode is a partial-store guard that silently never fires, i.e. the
+  // exact bug this field exists to fix, reintroduced through the schema.
+  // Since `renderJson` always emits it for any binary whose `readerVersion`
+  // matches (and a mismatched one is refused upstream by `admitStatsInput`
+  // before this schema runs), a missing field here means a real producer
+  // defect and SHOULD land as `invalid-body`.
+  unfinishedScanRuns: NonNegativeInt,
   filesSeen: NonNegativeInt,
   filesParsed: NonNegativeInt,
   // Depth-1 slice of `filesParsed`, see `CorpusStats.filesParsedDepth1`'s doc

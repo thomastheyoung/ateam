@@ -12,7 +12,13 @@
  * `verify` is DIFFERENT, deliberately: it never opens a store at all. See its
  * branch below for why, and do not "fix" that by adding one.
  */
-import { EXIT_OK, EXIT_USAGE, FatalError, isFatalError } from '../domain/errors.ts'
+import {
+  EXIT_CHECK_FAILED,
+  EXIT_OK,
+  EXIT_USAGE,
+  FatalError,
+  isFatalError,
+} from '../domain/errors.ts'
 import { createLogger, type Logger } from '../domain/logging.ts'
 import { openStore } from '../store/db.ts'
 import { parseCliFlags, parseScanArgs, parseStatsArgs, parseVerifyArgs } from '../app/args.ts'
@@ -96,12 +102,24 @@ export async function runCorpus(argv: readonly string[]): Promise<number> {
       // `unexpected-depth`, which is the exact "confident wrong number"
       // failure the merge exists to prevent, just relocated from a stats bug
       // into a caller that never called it.
-      const rendered = renderStats(store.query.corpusStats(), 'text', {
+      const stats = store.query.corpusStats()
+      const rendered = renderStats(stats, 'text', {
         readerVersion: READER_VERSION,
         walkAnomalyCounts: result.summary.anomalyCounts,
       })
       process.stdout.write(`${rendered}\n`)
-      return EXIT_OK
+      // `ateam-2y8`, and this branch is NOT redundant with the `stats` one
+      // below. THIS scan finished — `runScan` returned, so its own `finishRun`
+      // committed — but the store it wrote into can still carry a NULL
+      // `finished_at` row from an EARLIER crashed run, whose partial rows this
+      // scan did not necessarily overwrite (a crashed `--full` run leaves
+      // depth-3/5 rows a later default-depth scan never revisits; see
+      // `CorpusStats.unfinishedScanRuns`). The trailing render above is a full
+      // `corpus stats` report and is misleading in exactly the same way, so it
+      // carries the same banner and the same exit code. Reading this as "the
+      // scan I just ran failed" is the one misreading available here — hence
+      // the banner's wording, which describes the STORE, not this run.
+      return stats.unfinishedScanRuns > 0 ? EXIT_CHECK_FAILED : EXIT_OK
     } finally {
       store.close()
     }
@@ -113,11 +131,26 @@ export async function runCorpus(argv: readonly string[]): Promise<number> {
     // No ScanSummary here — a standalone `corpus stats` has no walk to merge,
     // so `walkAnomalyCounts` is left unset rather than fabricated as zero
     // (renderStats's cim.10 comment; app/scan.ts's handoff note).
-    const rendered = renderStats(store.query.corpusStats(), json ? 'json' : 'text', {
+    const stats = store.query.corpusStats()
+    const rendered = renderStats(stats, json ? 'json' : 'text', {
       readerVersion: READER_VERSION,
     })
     process.stdout.write(`${rendered}\n`)
-    return EXIT_OK
+    // `ateam-2y8`: a partial store still PRINTS its numbers (they are what an
+    // operator debugging the crash needs) but must not EXIT 0, or every
+    // scripted caller reads a truncated corpus as a good run — the silent
+    // half of the bug, and the half that outlives the terminal scrollback.
+    //
+    // `EXIT_CHECK_FAILED`, not `EXIT_FATAL`: nothing broke here. `stats` ran
+    // to completion over a well-formed store and reported exactly what it
+    // found; what failed is the EVIDENCE's fitness, which is precisely the
+    // third outcome `EXIT_CHECK_FAILED` was introduced for (errors.ts: "the
+    // harness ran to completion, every input was well-formed, and the corpus
+    // still disagrees"). Reusing `EXIT_FATAL` would make a truncated load
+    // indistinguishable from SQLite corruption on exit code alone. This also
+    // puts `stats` and `verify` on the SAME code for the same store, so a CI
+    // script does not need to learn two vocabularies for one condition.
+    return stats.unfinishedScanRuns > 0 ? EXIT_CHECK_FAILED : EXIT_OK
   } finally {
     store.close()
   }

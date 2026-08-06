@@ -96,6 +96,46 @@ export interface CorpusStats {
   readonly lastScanRunId: number | null
   readonly lastScanFinishedAt: string | null
   /**
+   * `count(*) FROM scan_runs WHERE finished_at IS NULL` — how many scans
+   * started and never finished. Nonzero means THIS STORE IS PARTIAL: some
+   * scan wrote rows into it and died before `finishRun`, so every count in
+   * this object describes a truncated corpus (`ateam-2y8`).
+   *
+   * WHY THIS IS NOT DERIVABLE FROM THE TWO FIELDS ABOVE, which is the whole
+   * reason it exists. `lastScanRunId === null` catches only the case where
+   * NO scan has ever finished. The dangerous case is a store with an OLD
+   * FINISHED run and a NEWER CRASHED one: `loadSession` commits per bundle,
+   * not per run, so run 2 overwrites rows and dies, while `lastScanRunId`
+   * still reports run 1's id and `lastScanFinishedAt` still reports run 1's
+   * timestamp. Both fence fields read perfectly healthy over contents that
+   * are half of run 2. A partial-store guard written against `lastScanRunId`
+   * would pass exactly there — on the store whose rows are most misleading,
+   * because it is the one that looks scanned.
+   *
+   * So this counts UNFINISHED RUNS rather than reading the latest finished
+   * one. The two questions are genuinely different: the fence above asks
+   * "did a scan ever complete", this asks "did one fail to", and a store can
+   * answer yes to both.
+   *
+   * A COUNT, not a boolean, so the diagnosis can say "3 scan runs started and
+   * never finished" — an operator who crashed three times in a row is
+   * looking at a reproducible failure, not a one-off, and that is worth the
+   * one extra integer. Callers should branch on `> 0`, never on a specific
+   * value.
+   *
+   * NOT SELF-HEALING, and callers must not assume otherwise: nothing clears
+   * these rows. A store that crashed once and was then scanned successfully
+   * still carries the old NULL row forever, so this stays nonzero and the
+   * degraded banner keeps firing. That is deliberate for M0 — the rows are
+   * evidence, and silently reclassifying "was partial, then rescanned" as
+   * clean would require deciding that a later run fully overwrote an earlier
+   * one's damage, which nothing here can actually establish (a crashed
+   * `--full` run leaves rows a later default-depth run never revisits). The
+   * honest remedy is a fresh store; a "resolve" path is filed rather than
+   * guessed at.
+   */
+  readonly unfinishedScanRuns: number
+  /**
    * `count(*) FROM files WHERE parsed = 1 AND depth = 1` — the depth-1 slice
    * of `filesParsed` above, LIFETIME like it, not scoped to the latest run.
    *

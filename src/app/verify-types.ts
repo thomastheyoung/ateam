@@ -542,6 +542,32 @@ export interface VerifyDeps {
  *   is a production bug, and conflating that with a genuinely empty corpus
  *   would let it escape as a shrug ("empty corpus") instead of failing check
  *   1a (`find-agreement-files`) the way a real miscount should.
+ * - `'partial-store'` — the snapshot's `unfinishedScanRuns` is nonzero: some
+ *   `corpus scan` wrote rows into the store that produced these numbers and
+ *   died before `finishRun` (`ateam-2y8`). Every count in the snapshot is
+ *   over a TRUNCATED load, so the checks do not merely risk being wrong —
+ *   they are wrong in a KNOWN direction, and worse, each invents a LOCAL
+ *   explanation for one GLOBAL cause. Measured on the store that filed this
+ *   issue (433 of 2,863 files loaded), three checks failed and all three
+ *   diagnoses were false leads: `session-count` blamed "the file_id UNIQUE /
+ *   markFileParsed transaction invariant broke", `independent-filter` blamed
+ *   "a Zod .default() silently rewriting a field", and `token-sums` blamed
+ *   "missed files, double-counting on rescan, or a dropped column". Three
+ *   engineers sent after three bugs that do not exist, by a harness whose
+ *   entire purpose is falsifiable numbers. Hence run-level invalidity rather
+ *   than per-check `indeterminate`: the premise under which every check was
+ *   computed is void, and saying that ONCE, up front, is the honest report.
+ *
+ *   READS THE SNAPSHOT, unlike `'empty-corpus'` above, which deliberately
+ *   keys off the INDEPENDENT walk so a lying snapshot fails a check instead
+ *   of excusing itself. The asymmetry is correct and forced: "did the scan
+ *   that produced these numbers finish" is a fact about the PRODUCER's run
+ *   history, and verify never opens a store (cli/corpus.ts's no-`openStore`
+ *   ruling, spec correction 14), so no independent walk can observe it —
+ *   there is no filesystem evidence of a `scan_runs` row. The trust this
+ *   places in the snapshot is also the safe direction: the field can only
+ *   cause verify to REFUSE to conclude, never to conclude something false. A
+ *   snapshot that lies by understating it merely returns today's behaviour.
  */
 export type RunInvalidityReason =
   | 'reader-version-mismatch'
@@ -549,6 +575,7 @@ export type RunInvalidityReason =
   | 'stats-from-scan-trailing-render'
   | 'corpus-mutated-during-run'
   | 'empty-corpus'
+  | 'partial-store'
 
 /**
  * A run-invalidity finding: which precondition failed, and a human-readable

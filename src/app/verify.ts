@@ -802,15 +802,25 @@ function countDepth1Files(deps: Pick<VerifyDeps, 'listDir'>, root: string): numb
  * (this module's contribution to the "no clock" byte-comparability property
  * `VerifyDeps`'s doc comment describes). Emission order, fixed:
  *
- *   1. `snapshots-not-distinct-runs`
- *   2. `stats-from-scan-trailing-render` — snapshot A
- *   3. `stats-from-scan-trailing-render` — snapshot B
- *   4. `corpus-mutated-during-run`
- *   5. `empty-corpus`
+ *   1. `partial-store` — snapshot A
+ *   2. `partial-store` — snapshot B
+ *   3. `snapshots-not-distinct-runs`
+ *   4. `stats-from-scan-trailing-render` — snapshot A
+ *   5. `stats-from-scan-trailing-render` — snapshot B
+ *   6. `corpus-mutated-during-run`
+ *   7. `empty-corpus`
  *
- * Steps 2 and 3 share a `reason`, so their relative order is what keeps the
+ * Steps 4 and 5 share a `reason`, so their relative order is what keeps the
  * array byte-stable when BOTH snapshots came from a trailing render; A before
- * B, and each `detail` names which snapshot it is about.
+ * B, and each `detail` names which snapshot it is about. Steps 1 and 2 have
+ * the same property for the same reason.
+ *
+ * `partial-store` is emitted FIRST, and that is a readability decision rather
+ * than an arbitrary one: a renderer surfaces this array in order, and when a
+ * store is partial it is the CAUSE of whatever else appears below it — a
+ * truncated load is exactly what makes two snapshots fail to be distinct runs
+ * or a count check disagree. Leading with a downstream symptom would recreate,
+ * at run level, the misdirection `ateam-2y8` is about at check level.
  *
  * Reader-version mismatch is handled entirely by the caller (`runVerify`
  * returns early on it, before this function is even reached, because it also
@@ -827,6 +837,34 @@ function computeInvalidity(
   independent: VerifyIndependentResult,
 ): readonly RunInvalidity[] {
   const invalidity: RunInvalidity[] = []
+
+  // `ateam-2y8`. Both snapshots are checked, not just A: check 8 compares the
+  // two, so a partial B voids the comparison exactly as a partial A voids the
+  // rest. Reported as two entries rather than one merged finding because they
+  // are two different artifacts an operator has to re-produce separately, and
+  // the details name which is which.
+  //
+  // `> 0`, never `=== 1`: the count is diagnostic (how many crashes), the
+  // CONDITION is existence. See `CorpusStats.unfinishedScanRuns`.
+  if (stats.unfinishedScanRuns > 0) {
+    invalidity.push({
+      reason: 'partial-store',
+      detail:
+        `snapshot A: ${String(stats.unfinishedScanRuns)} scan run(s) started and never finished, so these ` +
+        `numbers describe a truncated load (${String(stats.filesParsed)} of ${String(stats.filesSeen)} files parsed) — ` +
+        'every check below is computed over a partial corpus and its diagnosis would misattribute a scan crash to a code defect',
+    })
+  }
+
+  if (statsB !== undefined && statsB.unfinishedScanRuns > 0) {
+    invalidity.push({
+      reason: 'partial-store',
+      detail:
+        `snapshot B: ${String(statsB.unfinishedScanRuns)} scan run(s) started and never finished, so these ` +
+        `numbers describe a truncated load (${String(statsB.filesParsed)} of ${String(statsB.filesSeen)} files parsed) — ` +
+        'the double-scan identity check cannot compare against a partial store',
+    })
+  }
 
   if (statsB !== undefined) {
     const distinctRuns =

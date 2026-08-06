@@ -56,6 +56,10 @@ const ZERO_STATS: CorpusStats = {
   },
   lastScanRunId: null,
   lastScanFinishedAt: null,
+  // A clean store by default (`ateam-2y8`): every pre-existing test in this
+  // file asserts the NON-degraded rendering, so the baseline must be the
+  // no-unfinished-run case. Partial-store tests override this explicitly.
+  unfinishedScanRuns: 0,
 }
 
 function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
@@ -122,6 +126,8 @@ function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
     },
     lastScanRunId: 42,
     lastScanFinishedAt: '2026-08-01T00:00:00.000Z',
+    // Clean store — see `ZERO_STATS`'s note (`ateam-2y8`).
+    unfinishedScanRuns: 0,
     ...overrides,
   }
 }
@@ -438,5 +444,81 @@ describe('renderStats — zero-count anomaly kinds omitted from text, not JSON',
     const json = renderStats(stats, 'json', META)
     const parsed = JSON.parse(json) as { anomalyCounts: Record<string, number> }
     expect(Object.keys(parsed.anomalyCounts).sort()).toEqual([...ALL_KINDS].sort())
+  })
+})
+
+describe('renderStats — partial-store banner (ateam-2y8)', () => {
+  it('prints no banner for a clean store', () => {
+    // The negative case first: a banner that fires on a healthy store trains
+    // an operator to ignore it, which costs more than never having built it.
+    const text = renderStats(realisticStats(), 'text', META)
+    expect(text).not.toContain('DEGRADED')
+    expect(text).not.toContain('PARTIAL')
+    // The report must still start with its own header, not a blank line left
+    // behind by a suppressed banner.
+    expect(text.startsWith('corpus stats  (reader ')).toBe(true)
+  })
+
+  it('leads with the banner when a scan never finished', () => {
+    const text = renderStats(realisticStats({ unfinishedScanRuns: 1 }), 'text', META)
+
+    // ABOVE the numbers, asserted positionally rather than by mere presence.
+    // A `toContain` alone passes for a banner appended at the very end —
+    // which is the rendering this issue exists to prevent, since a warning
+    // below 45 lines of confident figures is one the reader meets after
+    // having already believed them.
+    expect(text.startsWith('!! DEGRADED')).toBe(true)
+    expect(text.indexOf('DEGRADED')).toBeLessThan(text.indexOf('seen (find-equivalent)'))
+
+    // Says what to DO, not merely that something is wrong.
+    expect(text).toContain('scan --full')
+    // Names the corpus as truncated, in the reader's vocabulary.
+    expect(text).toContain('TRUNCATED')
+  })
+
+  it('reports the run count, and pluralizes it', () => {
+    // Three crashes is a reproducible failure; one is a fluke. The count is
+    // the only thing in the banner that lets an operator tell them apart, so
+    // a banner that hardcoded "a scan run" would lose the distinction.
+    const one = renderStats(realisticStats({ unfinishedScanRuns: 1 }), 'text', META)
+    expect(one).toContain('1 scan run started and never finished')
+
+    const three = renderStats(realisticStats({ unfinishedScanRuns: 3 }), 'text', META)
+    expect(three).toContain('3 scan runs started and never finished')
+  })
+
+  it('still renders the full report under the banner', () => {
+    // The banner degrades the report, it does not replace it: the numbers are
+    // what an operator debugging the crash actually needs. (`corpus verify`
+    // makes the opposite call for its check table — see verify-render.ts's
+    // REQUIREMENT-2 RULING — because there the numbers are verdicts a reader
+    // can mistake for a green run, and here they are raw counts.)
+    const text = renderStats(realisticStats({ unfinishedScanRuns: 1 }), 'text', META)
+    expect(text).toContain('seen (find-equivalent)')
+    expect(text).toContain('Branch stats')
+    expect(text).toContain('Unknown record types')
+  })
+
+  it('carries unfinishedScanRuns into JSON, whether zero or not', () => {
+    // The ONLY route this fact has to `corpus verify`, which never opens a
+    // store. Both directions asserted: emitting the field only when nonzero
+    // would make it indistinguishable from an absent key at the consumer, and
+    // verify's schema requires it unconditionally.
+    const partial = JSON.parse(
+      renderStats(realisticStats({ unfinishedScanRuns: 2 }), 'json', META),
+    ) as Record<string, unknown>
+    expect(partial.unfinishedScanRuns).toBe(2)
+
+    const clean = JSON.parse(renderStats(realisticStats(), 'json', META)) as Record<string, unknown>
+    expect(clean.unfinishedScanRuns).toBe(0)
+  })
+
+  it('does not put the banner in JSON', () => {
+    // Text gets prose for a human; JSON gets the number for a machine. A
+    // banner string in the payload would be an unparsed second encoding of
+    // the same fact, and `canonicalJson` byte-comparability is the property
+    // that would quietly pay for it.
+    const json = renderStats(realisticStats({ unfinishedScanRuns: 1 }), 'json', META)
+    expect(json).not.toContain('DEGRADED')
   })
 })

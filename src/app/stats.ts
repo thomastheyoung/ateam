@@ -207,6 +207,35 @@ function padLabel(label: string, width: number): string {
   return label.padEnd(width)
 }
 
+/**
+ * The partial-store banner (`ateam-2y8`), or `undefined` for a clean store.
+ *
+ * ABOVE THE NUMBERS, NOT BELOW THEM. This report is ~45 lines; a warning
+ * appended at the end is one a reader reaches after already having read and
+ * believed the figures, and one that scrolls off a terminal entirely when the
+ * unknown-record-types table is long. The whole defect being fixed here is
+ * that a truncated corpus reads as authoritative, so the correction has to
+ * arrive before the thing it corrects.
+ *
+ * Says what to DO, not merely what is wrong. The operator this fires for has
+ * just had a scan die — the actionable fact is that the numbers below are of
+ * a truncated load and a rescan is needed, not the internal vocabulary of
+ * `scan_runs` rows. The run count appears because "3 runs started and never
+ * finished" and "1 did" are different situations (a reproducible crash versus
+ * a one-off), and only the operator can tell which matters.
+ */
+function partialStoreBanner(unfinishedScanRuns: number): string | undefined {
+  if (unfinishedScanRuns === 0) return undefined
+  const runWord = unfinishedScanRuns === 1 ? 'scan run' : 'scan runs'
+  const verb = unfinishedScanRuns === 1 ? 'was' : 'were'
+  return [
+    '!! DEGRADED — this store is PARTIAL',
+    `   ${fmt(unfinishedScanRuns)} ${runWord} started and never finished (${verb} interrupted or crashed).`,
+    '   Every number below describes a TRUNCATED corpus, not the real one.',
+    '   Re-run `ateam corpus scan --full` against a fresh store before trusting it.',
+  ].join('\n')
+}
+
 function renderText(
   stats: CorpusStats,
   readerVersion: string,
@@ -214,6 +243,12 @@ function renderText(
   unmeasuredWalkKinds: readonly AnomalyKind[],
 ): string {
   const lines: string[] = []
+
+  const banner = partialStoreBanner(stats.unfinishedScanRuns)
+  if (banner !== undefined) {
+    lines.push(banner)
+    lines.push('')
+  }
 
   lines.push(`corpus stats  (reader ${readerVersion}, rates ${RATES_VERSION})`)
   lines.push('')
@@ -392,6 +427,12 @@ function renderJson(
     // whatever `computeCorpusStats` already decided.
     lastScanRunId: stats.lastScanRunId,
     lastScanFinishedAt: stats.lastScanFinishedAt,
+    // `ateam-2y8`. The partial-store fact, in the ONE place `corpus verify`
+    // can see it: verify never opens a store (cli/corpus.ts's no-`openStore`
+    // ruling), so this pipe is its only route to "did the scan that produced
+    // these numbers actually finish". Emitting it unchanged, same posture as
+    // the fence fields above — the store decides, this projects.
+    unfinishedScanRuns: stats.unfinishedScanRuns,
     filesSeen: stats.filesSeen,
     filesParsed: stats.filesParsed,
     // The depth-1 slice of `filesParsed` — see `CorpusStats.filesParsedDepth1`'s

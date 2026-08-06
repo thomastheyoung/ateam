@@ -546,6 +546,8 @@ function verifyFixtureStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
     },
     lastScanRunId: 10,
     lastScanFinishedAt: '2026-08-04T12:00:00.000Z',
+    // Clean store by default (`ateam-2y8`); partial-store cases override it.
+    unfinishedScanRuns: 0,
     ...overrides,
   }
 }
@@ -553,6 +555,127 @@ function verifyFixtureStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
 function verifyFixtureStatsJson(overrides: Partial<CorpusStats> = {}): string {
   return renderStats(verifyFixtureStats(overrides), 'json', { readerVersion: READER_VERSION })
 }
+
+describe('corpus stats: a partial store is not reported as authoritative (ateam-2y8)', () => {
+  /**
+   * Leaves the store in the exact state a crashed scan does: a real scan runs
+   * to completion, then a second `beginRun` is opened and never finished —
+   * `runScan`'s abort path (app/scan.ts PROPERTY 2, where `prune` and
+   * `finishRun` both sit after the loop, so a throw skips both).
+   *
+   * The FINISHED run comes first deliberately. It is the harder case and the
+   * one that motivated `unfinishedScanRuns`: the store then reports a healthy
+   * non-null `lastScanRunId` while carrying a crashed run's partial writes,
+   * so a guard written against the check-8 fence passes here.
+   */
+  async function makePartialStore(): Promise<string> {
+    const { root } = buildFlatFixtureRoot()
+    const dbPath = makeTempDbPath()
+    const options = baseOpts(root)
+
+    const store = openStore({ path: dbPath })
+    try {
+      await runScan(depsFor(store, options), options)
+      store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+    } finally {
+      store.close()
+    }
+    return dbPath
+  }
+
+  it('exits 3 and leads with the banner, while still printing the numbers', async () => {
+    const dbPath = await makePartialStore()
+    const streams = captureStreams()
+    try {
+      const code = await runCorpus(['stats', '--db', dbPath])
+      // The whole defect in one assertion: this exited 0 before the fix.
+      expect(code).toBe(EXIT_CHECK_FAILED)
+
+      const out = streams.stdout()
+      expect(out).toContain('DEGRADED')
+      // Positional, not merely present — a banner below 45 lines of confident
+      // figures is one the reader meets after already believing them.
+      expect(out.indexOf('DEGRADED')).toBeLessThan(out.indexOf('seen (find-equivalent)'))
+      // Degraded, not suppressed: the counts are what an operator debugging
+      // the crash actually needs.
+      expect(out).toContain('seen (find-equivalent)')
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('exits 0 with no banner once no unfinished run remains', async () => {
+    // The control. Without it, a `return EXIT_CHECK_FAILED` hardcoded on the
+    // stats branch passes the test above, and every clean store would start
+    // reporting itself degraded.
+    const { root } = buildFlatFixtureRoot()
+    const dbPath = makeTempDbPath()
+    const options = baseOpts(root)
+    const store = openStore({ path: dbPath })
+    try {
+      await runScan(depsFor(store, options), options)
+    } finally {
+      store.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await runCorpus(['stats', '--db', dbPath])
+      expect(code).toBe(EXIT_OK)
+      expect(streams.stdout()).not.toContain('DEGRADED')
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('carries the fact into --json, where corpus verify can reach it', async () => {
+    // `corpus verify` never opens a store, so this pipe is its only route to
+    // "did the scan that produced these numbers finish".
+    const dbPath = await makePartialStore()
+    const streams = captureStreams()
+    try {
+      const code = await runCorpus(['stats', '--db', dbPath, '--json'])
+      expect(code).toBe(EXIT_CHECK_FAILED)
+
+      const parsed = JSON.parse(streams.stdout()) as Record<string, unknown>
+      expect(parsed.unfinishedScanRuns).toBe(1)
+      // JSON must stay machine-parseable: the banner is text-only, and a
+      // stray prose line prepended to the payload would break every consumer.
+      expect(streams.stdout()).not.toContain('DEGRADED')
+    } finally {
+      streams.restore()
+    }
+  })
+
+  it('a scan that completes into a previously-crashed store still reports the store degraded', async () => {
+    // The `scan` branch carries the same guard as the `stats` branch, and
+    // this is why: THIS scan finished, but it ran against a store already
+    // holding a crashed run's rows, which a default-depth scan does not
+    // necessarily overwrite. Its trailing render is a full stats report and
+    // is misleading in exactly the same way.
+    const { root } = buildFlatFixtureRoot()
+    const dbPath = makeTempDbPath()
+
+    const crashed = openStore({ path: dbPath })
+    try {
+      crashed.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+    } finally {
+      crashed.close()
+    }
+
+    const streams = captureStreams()
+    try {
+      const code = await runCorpus(['scan', '--db', dbPath, '--source', root])
+      expect(code).toBe(EXIT_CHECK_FAILED)
+      expect(streams.stdout()).toContain('DEGRADED')
+      // The successful scan's own summary line must survive — the run did
+      // happen, and the banner describes the STORE, not this invocation.
+      expect(streams.stdout()).toContain('scan complete:')
+    } finally {
+      streams.restore()
+    }
+  })
+})
 
 describe('corpus verify: every check passing exits 0', () => {
   it('a piped snapshot A plus a fenced --snapshot-b (all ten checks pass) exits EXIT_OK and prints a report to stdout', async () => {

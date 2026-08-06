@@ -845,7 +845,63 @@ describe('openStore', () => {
       expect(statsAfterAbort.lastScanRunId).toBe(Number(finishedRun))
       expect(statsAfterAbort.lastScanRunId).toBe(statsAfterFinished.lastScanRunId)
 
+      // `ateam-2y8`, asserted HERE because this is the exact store the
+      // partial-store guard exists for and the fence above is blind to it:
+      // three lines up, `lastScanRunId` reads perfectly healthy over a store
+      // whose latest run died mid-load. The fence not advancing is correct —
+      // and is NOT the same fact as "this store is partial". Same store, two
+      // different questions, which is why `unfinishedScanRuns` is a separate
+      // field rather than something a caller derives from the fence.
+      expect(statsAfterAbort.unfinishedScanRuns).toBe(1)
+      expect(statsAfterFinished.unfinishedScanRuns).toBe(0)
+
       store.close()
+    })
+
+    describe('unfinishedScanRuns — the partial-store signal (ateam-2y8)', () => {
+      it('is 0 for a store no scan has ever touched', () => {
+        // Not merely falsy: every consumer branches on `> 0`, so an
+        // `undefined` leaking through here would read as clean by accident.
+        const store = openStore({ path: makeTempDbPath() })
+        expect(store.query.corpusStats().unfinishedScanRuns).toBe(0)
+        store.close()
+      })
+
+      it('counts a run that began and never finished', () => {
+        // The literal ateam-2y8 store: `beginRun` with no `finishRun`, which
+        // is what `runScan`'s abort path leaves behind (app/scan.ts PROPERTY
+        // 2 — prune and finishRun sit after the loop, so a throw skips both).
+        const store = openStore({ path: makeTempDbPath() })
+        store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+        expect(store.query.corpusStats().unfinishedScanRuns).toBe(1)
+        store.close()
+      })
+
+      it('counts EVERY unfinished run, not just the latest', () => {
+        // The count is diagnostic: three crashes in a row is a reproducible
+        // failure, one is a fluke, and only an operator can tell which
+        // matters. An `EXISTS`-based implementation passes the test above and
+        // silently collapses this one to 1.
+        const store = openStore({ path: makeTempDbPath() })
+        for (let i = 0; i < 3; i += 1) {
+          store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+        }
+        expect(store.query.corpusStats().unfinishedScanRuns).toBe(3)
+        store.close()
+      })
+
+      it('does not count a finished run, however many there are', () => {
+        // Pins the query's WHERE clause in the other direction. Without this,
+        // `count(*) FROM scan_runs` — no clause at all — passes every test
+        // above, since each of them has only unfinished rows to count.
+        const store = openStore({ path: makeTempDbPath() })
+        for (let i = 0; i < 3; i += 1) {
+          const run = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+          store.ingest.finishRun(run, EMPTY_SUMMARY)
+        }
+        expect(store.query.corpusStats().unfinishedScanRuns).toBe(0)
+        store.close()
+      })
     })
   })
 
