@@ -140,6 +140,20 @@ export interface CorpusFile {
  *    a uuid appearing three times yields two anomalies, not three.
  *  - `missing-leaf`, `multiple-session-ids` — once per file. Both are
  *    properties of the session, not of a record.
+ *  - `cross-file-uuid` — once per LOSING record, i.e. once per uuid this file
+ *    yields to another file. Deliberately NOT `duplicate-uuid`: that kind is
+ *    per-file and its "the first sighting is kept, so it is not the offender"
+ *    rule has no meaning across files, where "first" is whichever of the two
+ *    the walker happened to reach with concurrency 8. See `SessionBundle` and
+ *    `store/db.ts`'s `claimUuid` for the data-determined tie-break that
+ *    replaces it, and why this one can only be detected in the store.
+ *
+ * `cross-file-uuid` is the ONLY kind emitted by the store rather than by
+ * `normalize.ts`. That is forced, not stylistic: `scanCorpus` parses one file
+ * per task with no cross-file join (ADR-0003's closing measurement is what
+ * licenses that), so the walker structurally cannot see a uuid that lives in
+ * a file it is not currently holding. The store is the first place both
+ * copies exist.
  *
  * Note the deliberate asymmetry with `unknownTypeCounts`, which merges
  * unrecognised and known-but-uuid-less types into one map. The tally answers
@@ -156,6 +170,7 @@ export type AnomalyKind =
   | 'duplicate-uuid'
   | 'unexpected-depth'
   | 'multiple-session-ids'
+  | 'cross-file-uuid'
 
 export interface ScanAnomaly {
   readonly kind: AnomalyKind

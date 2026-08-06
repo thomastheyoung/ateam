@@ -11,7 +11,7 @@ import type { CorpusStats } from '../../src/store/types.ts'
  * fixture read off disk.
  */
 
-const ALL_NINE_KINDS: readonly AnomalyKind[] = [
+const ALL_KINDS: readonly AnomalyKind[] = [
   'corrupt-line',
   'unknown-record-type',
   'schema-mismatch',
@@ -21,6 +21,7 @@ const ALL_NINE_KINDS: readonly AnomalyKind[] = [
   'duplicate-uuid',
   'unexpected-depth',
   'multiple-session-ids',
+  'cross-file-uuid',
 ]
 
 const ZERO_STATS: CorpusStats = {
@@ -150,13 +151,13 @@ describe('renderStats — defensive densify', () => {
 })
 
 describe('renderStats — JSON completeness', () => {
-  it('parses, and has all 9 AnomalyKind keys with numeric values', () => {
+  it('parses, and has every AnomalyKind key with numeric values', () => {
     const stats = realisticStats()
     const json = renderStats(stats, 'json', META)
     const parsed = JSON.parse(json) as { anomalyCounts: Record<string, unknown> }
 
-    expect(Object.keys(parsed.anomalyCounts).sort()).toEqual([...ALL_NINE_KINDS].sort())
-    for (const kind of ALL_NINE_KINDS) {
+    expect(Object.keys(parsed.anomalyCounts).sort()).toEqual([...ALL_KINDS].sort())
+    for (const kind of ALL_KINDS) {
       expect(typeof parsed.anomalyCounts[kind]).toBe('number')
       expect(Number.isNaN(parsed.anomalyCounts[kind])).toBe(false)
     }
@@ -421,6 +422,7 @@ describe('renderStats — zero-count anomaly kinds omitted from text, not JSON',
         'duplicate-uuid': 0,
         'unexpected-depth': 0,
         'multiple-session-ids': 0,
+        'cross-file-uuid': 0,
       },
     })
     const text = renderStats(stats, 'text', META)
@@ -428,6 +430,6 @@ describe('renderStats — zero-count anomaly kinds omitted from text, not JSON',
 
     const json = renderStats(stats, 'json', META)
     const parsed = JSON.parse(json) as { anomalyCounts: Record<string, number> }
-    expect(Object.keys(parsed.anomalyCounts).sort()).toEqual([...ALL_NINE_KINDS].sort())
+    expect(Object.keys(parsed.anomalyCounts).sort()).toEqual([...ALL_KINDS].sort())
   })
 })

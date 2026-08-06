@@ -763,6 +763,21 @@ const ZERO_ANOMALY_COUNTS: Readonly<Record<AnomalyKind, number>> = {
   'duplicate-uuid': 0,
   'unexpected-depth': 0,
   'multiple-session-ids': 0,
+  // ALWAYS 0 HERE, AND THAT IS NOT A GAP TO CLOSE. `cross-file-uuid` is the
+  // one kind `scanCorpus` cannot produce: it is detected in `store/db.ts`,
+  // which is the first place two files' records coexist. This walker parses
+  // one file per task with no cross-file join, so it has nothing to count.
+  //
+  // The consequence, stated because it looks like a bug: a scan's
+  // `ScanSummary.anomalyCounts['cross-file-uuid']` and the store's
+  // `anomalies` table row count for that kind LEGITIMATELY DISAGREE — 0 here
+  // versus 132 in the store on the corpus as of 2026-08-06. Do not "fix" that
+  // by making them agree. Making the summary match would require the walker
+  // to hold every uuid in the corpus in memory to join against, which is the
+  // exact cross-file join ADR-0003's per-file closure exists to avoid; making
+  // the STORE match by suppressing the anomaly would delete the only record
+  // that 132 records were dropped.
+  'cross-file-uuid': 0,
 }
 
 /** Mutable accumulator behind `ScanSummary` — built up over the whole scan, frozen once at `done`. */

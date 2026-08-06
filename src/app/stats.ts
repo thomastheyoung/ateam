@@ -81,6 +81,7 @@ const ALL_ANOMALY_KINDS = [
   'duplicate-uuid',
   'unexpected-depth',
   'multiple-session-ids',
+  'cross-file-uuid',
 ] as const satisfies readonly AnomalyKind[]
 
 type AllAnomalyKindsCovered = AnomalyKind extends (typeof ALL_ANOMALY_KINDS)[number]

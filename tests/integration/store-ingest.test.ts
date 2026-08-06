@@ -327,7 +327,7 @@ describe('openStore', () => {
       expect(secondStats.anomalyCounts['unknown-record-type']).toBe(1)
 
       // Whole-object equality, not per-key: a sparse object (only the kinds
-      // that fired) and a dense one (all 9 AnomalyKind keys, absent ones 0)
+      // that fired) and a dense one (every AnomalyKind key, absent ones 0)
       // are not toEqual, so this also pins the dense-seeding fix (ateam-cim.12).
       expect(secondStats.anomalyCounts).toEqual(firstStats.anomalyCounts)
       expect(secondStats.rejectionsByField).toEqual(firstStats.rejectionsByField)
@@ -493,7 +493,7 @@ describe('openStore', () => {
     it('anomalyCounts is dense: every AnomalyKind is present, absent kinds report 0', () => {
       // Before the fix, `anomalyCounts` was seeded from `{}` and populated
       // only from GROUP BY rows, so a scan that produced exactly one kind left
-      // the other 8 keys `undefined` rather than 0 (measured: 1 of 9 keys
+      // the other keys `undefined` rather than 0 (measured: 1 of 9 keys
       // present). A consumer reading `stats.anomalyCounts['cycle']` got
       // `undefined`, not a reportable zero.
       const store = openStore({ path: makeTempDbPath() })
@@ -514,6 +514,7 @@ describe('openStore', () => {
         'duplicate-uuid',
         'unexpected-depth',
         'multiple-session-ids',
+        'cross-file-uuid',
       ]
       expect(Object.keys(anomalyCounts)).toHaveLength(allKinds.length)
       for (const kind of allKinds) {
@@ -522,6 +523,227 @@ describe('openStore', () => {
       expect(anomalyCounts.cycle).toBe(1)
       expect(anomalyCounts['corrupt-line']).toBe(0)
       expect(anomalyCounts['duplicate-uuid']).toBe(0)
+
+      store.close()
+    })
+  })
+
+  describe('cross-file uuid collisions (ateam-sns)', () => {
+    // The live corpus contains one file pair sharing 132 uuids under DIFFERENT
+    // sessionIds (`a332e031…` and `21f1a33d…` in `-Users-tlj-local-vineo`,
+    // measured 2026-08-06). `tree.ts`'s `dedupe()` is per-file and
+    // `records.uuid` is a global PRIMARY KEY, so before the fix the second
+    // file to arrive threw SQLITE_CONSTRAINT_PRIMARYKEY and aborted the whole
+    // scan at 433 of 2863 files.
+    //
+    // Paths are chosen so that `/p/a.jsonl` < `/p/b.jsonl` lexicographically,
+    // which is the tie-break `incumbentWins` applies.
+    const SHARED = asRecordUuid('shared-uuid')
+
+    function collidingBundle(path: string, sessionId: string): SessionBundle {
+      const file = makeFile({ path })
+      const uuidOwn = asRecordUuid(`own-${sessionId}`)
+      return makeBundle(file, {
+        sessionId: asSessionId(sessionId),
+        leafUuid: SHARED,
+        records: [
+          {
+            uuid: SHARED,
+            parentUuid: null,
+            type: 'user',
+            timestamp: '2026-08-01T00:00:00.000Z',
+            isSidechain: false,
+            onFinalPath: true,
+          },
+          {
+            uuid: uuidOwn,
+            parentUuid: SHARED,
+            type: 'user',
+            timestamp: '2026-08-01T00:00:01.000Z',
+            isSidechain: false,
+            onFinalPath: true,
+          },
+        ],
+        // A prompt on the SHARED uuid specifically: `prompts.uuid` REFERENCES
+        // `records(uuid)` with foreign_keys=ON, so a fix that drops the record
+        // but still inserts its prompt trades the UNIQUE violation for an FK
+        // violation. Without this row the test would pass on that broken fix.
+        prompts: [
+          {
+            uuid: SHARED,
+            sessionId: asSessionId(sessionId),
+            projectDir: file.projectDir,
+            text: `hello from ${sessionId}`,
+            source: 'typed' as const,
+            originKind: 'human' as const,
+            isHuman: true,
+            onFinalPath: true,
+            isSidechain: false,
+            timestamp: '2026-08-01T00:00:00.000Z',
+            gitBranch: null,
+            cwd: null,
+          },
+        ],
+      })
+    }
+
+    /** Loads both colliding files in the given order into a fresh store. */
+    function loadBoth(first: 'a' | 'b'): {
+      readonly winner: string | undefined
+      readonly anomalyFile: string | undefined
+      readonly recordCount: number
+      readonly promptCount: number
+      readonly crossFileCount: number
+    } {
+      const path = makeTempDbPath()
+      const store = openStore({ path })
+      const runId = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+
+      const a = collidingBundle('/p/a.jsonl', 'sess-a')
+      const b = collidingBundle('/p/b.jsonl', 'sess-b')
+      const order = first === 'a' ? [a, b] : [b, a]
+      for (const bundle of order) {
+        store.ingest.recordInventory(runId, bundle.file)
+        store.ingest.loadSession(runId, bundle)
+      }
+      store.close()
+
+      const raw = new Database(path, { readonly: true })
+      const winner = raw
+        .prepare<[string], { readonly session_id: string }>(
+          'SELECT session_id FROM records WHERE uuid = ?',
+        )
+        .get(SHARED)?.session_id
+      const anomalyFile = raw
+        .prepare<[], { readonly file_path: string }>(
+          "SELECT file_path FROM anomalies WHERE kind = 'cross-file-uuid'",
+        )
+        .get()?.file_path
+      const counts = raw
+        .prepare<[], { readonly r: number; readonly p: number; readonly x: number }>(
+          "SELECT (SELECT count(*) FROM records) r, (SELECT count(*) FROM prompts) p, (SELECT count(*) FROM anomalies WHERE kind = 'cross-file-uuid') x",
+        )
+        .get() ?? { r: -1, p: -1, x: -1 }
+      raw.close()
+
+      return {
+        winner,
+        anomalyFile,
+        recordCount: counts.r,
+        promptCount: counts.p,
+        crossFileCount: counts.x,
+      }
+    }
+
+    it('does not throw when two files claim the same uuid under different sessions', () => {
+      // The whole bug in one assertion: before the fix this threw
+      // SQLITE_CONSTRAINT_PRIMARYKEY out of `insertRecord` and killed the scan.
+      expect(() => loadBoth('a')).not.toThrow()
+      expect(() => loadBoth('b')).not.toThrow()
+    })
+
+    it('resolves to the same winner regardless of load order (criterion 3)', () => {
+      // THE property, and the reason this test loads both orders rather than
+      // one. `scanCorpus` runs at concurrency 8, so arrival order is a race; a
+      // "first sighting wins" fix — the rule `duplicate-uuid` uses WITHIN a
+      // file — passes a single-order test and still makes two scans of an
+      // unchanged corpus disagree about which rows exist. Only the two-order
+      // comparison can fail for that reason.
+      const aFirst = loadBoth('a')
+      const bFirst = loadBoth('b')
+
+      expect(aFirst.winner).toBe('sess-a')
+      expect(bFirst.winner).toBe('sess-a')
+      expect(aFirst.anomalyFile).toBe('/p/b.jsonl')
+      expect(bFirst.anomalyFile).toBe('/p/b.jsonl')
+    })
+
+    it('drops the losing record and its prompt, and records exactly one anomaly', () => {
+      const { recordCount, promptCount, crossFileCount } = loadBoth('a')
+
+      // Four records exist across the two bundles; the shared one collides, so
+      // three survive: a's shared + a's own + b's own.
+      expect(recordCount).toBe(3)
+      // Both bundles carry a prompt on the SHARED uuid only, so exactly one
+      // survives. A count of 2 would mean the FK cascade silently kept the
+      // loser's prompt; 0 would mean the winner's was dropped too.
+      expect(promptCount).toBe(1)
+      expect(crossFileCount).toBe(1)
+    })
+
+    it('holds at exactly one anomaly across repeated rescans in either order', () => {
+      // WHAT THIS DOES NOT PROVE, stated because the obvious reading is wrong:
+      // it does NOT establish that `deleteForeignCrossFileAnomaly` is doing
+      // the work. Deleting that statement leaves this test green — measured,
+      // along with all 28 load orderings of a colliding pair up to length 4,
+      // none of which ever produces a second row. The real reason the count
+      // holds is `deleteRecordByUuid`: once the loser's record is gone,
+      // `selectUuidOwner` finds nothing and the filing branch cannot run
+      // again. See that statement's doc comment for why the redundant delete
+      // is kept anyway.
+      //
+      // What this DOES pin is the observable contract — one collision, one
+      // anomaly, stable under rescan — which is what `computeCorpusStats`
+      // (no run scoping) reports and what criterion 3 compares between runs.
+      const store = openStore({ path: makeTempDbPath() })
+      const a = collidingBundle('/p/a.jsonl', 'sess-a')
+      const b = collidingBundle('/p/b.jsonl', 'sess-b')
+
+      const run1 = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      for (const bundle of [b, a]) {
+        store.ingest.recordInventory(run1, bundle.file)
+        store.ingest.loadSession(run1, bundle)
+      }
+      expect(store.query.corpusStats().anomalyCounts['cross-file-uuid']).toBe(1)
+
+      // Rescan the WINNER only — the loser is untouched on disk, so a real
+      // scan with shouldParse gating would skip it exactly like this.
+      const run2 = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(run2, a.file)
+      store.ingest.loadSession(run2, a)
+      expect(store.query.corpusStats().anomalyCounts['cross-file-uuid']).toBe(1)
+
+      // …then the LOSER only, then both again. Four more chances to double.
+      for (const seq of [[b], [a, b], [b, a]]) {
+        const run = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+        for (const bundle of seq) {
+          store.ingest.recordInventory(run, bundle.file)
+          store.ingest.loadSession(run, bundle)
+        }
+        expect(store.query.corpusStats().anomalyCounts['cross-file-uuid']).toBe(1)
+      }
+
+      // And the winner is still the winner after all of it — the count holding
+      // at 1 would also be satisfied by the two files trading ownership back
+      // and forth, which is the failure this pins separately.
+      expect(store.query.corpusStats().totalUserRecords).toBe(1)
+
+      store.close()
+    })
+
+    it('a rescan of the same session is not treated as a self-collision', () => {
+      // The ordinary path, pinned because the conflict check runs for EVERY
+      // record of every bundle: `deleteSession` has already removed this
+      // session's rows by the time the lookup runs, and the `session_id ===
+      // bundle.sessionId` guard is the second line of defense. A fix that
+      // mistook a rescan for a collision would drop every record and report a
+      // corpus-wide anomaly storm.
+      const store = openStore({ path: makeTempDbPath() })
+      const file = makeFile()
+      const bundle = makeBundle(file)
+
+      const run1 = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(run1, file)
+      store.ingest.loadSession(run1, bundle)
+
+      const run2 = store.ingest.beginRun({ readerVersion: 'v1', argsJson: '{}' })
+      store.ingest.recordInventory(run2, file)
+      store.ingest.loadSession(run2, bundle)
+
+      const stats = store.query.corpusStats()
+      expect(stats.anomalyCounts['cross-file-uuid']).toBe(0)
+      expect(stats.totalUserRecords).toBe(1)
+      expect(stats.sessions).toBe(1)
 
       store.close()
     })

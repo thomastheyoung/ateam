@@ -332,6 +332,101 @@ function createIngestApi(db: Database.Database): IngestApi {
   )
 
   /**
+   * Which session, if any, already owns a uuid — and which file that session
+   * was read from.
+   *
+   * This is the ONE cross-file question in the whole ingest path, and it lives
+   * here because here is the only place it can be asked. `scanCorpus` parses
+   * one file per task with no shared uuid index (ADR-0003's closing paragraph
+   * licenses that: "no `parentUuid` in the current corpus crosses a file
+   * boundary... what they license today is the normalizer treating one file as
+   * one closed tree, which is what makes per-file concurrency safe with no
+   * cross-file join"). The store is where both copies first coexist.
+   *
+   * The join to `files` is what makes the tie-break data-determined rather
+   * than order-determined — see `resolveUuidConflict`. `records.uuid` is the
+   * PRIMARY KEY, so the lookup is an index seek, and it runs only for uuids
+   * this bundle actually carries.
+   */
+  const selectUuidOwner = db.prepare<
+    [uuid: string],
+    { readonly session_id: string; readonly path: string }
+  >(`
+    SELECT r.session_id, f.path
+    FROM records r
+    JOIN sessions s ON s.id = r.session_id
+    JOIN files f ON f.id = s.file_id
+    WHERE r.uuid = ?
+  `)
+
+  const deleteRecordByUuid = db.prepare<[uuid: string]>('DELETE FROM records WHERE uuid = ?')
+
+  /**
+   * Clears a stale `cross-file-uuid` anomaly filed against a file OTHER than
+   * the one being loaded.
+   *
+   * Needed because `cross-file-uuid` is the only kind `loadSession` writes
+   * against someone else's `file_path`, which breaks the "delete only what you
+   * yourself write" rule `deleteBundleAnomaliesForFile` is built on — that
+   * statement is scoped to `bundle.file.path`, so it can never reach a row
+   * this bundle filed against the loser.
+   *
+   * HONEST STATUS: this is DEFENSIVE — nothing today depends on it — and it
+   * is kept deliberately rather than deleted. Measured 2026-08-06 by exhausting
+   * all 28 load orderings of a colliding pair up to length 4: the row count
+   * never exceeds 1 with or without this delete. The reason is
+   * `deleteRecordByUuid` a few lines below — once the loser's record is gone
+   * from `records`, `selectUuidOwner` returns nothing on any later load, so
+   * the branch that files this anomaly runs AT MOST ONCE per collision per
+   * store. Removing this statement is therefore a surviving mutant today.
+   *
+   * It stays because the safety is coming from the wrong place. Nothing
+   * declares "the else-branch fires at most once"; it is an emergent
+   * consequence of a delete three lines away, and any change that keeps the
+   * loser's row (say, resolving collisions by flagging rather than deleting)
+   * reinstates the duplicate immediately — with `computeCorpusStats` having no
+   * run scoping to hide it. That is the hazard
+   * `deleteBundleAnomaliesForFile`'s own comment describes, arriving through
+   * the one path it does not cover, because it is scoped to
+   * `bundle.file.path` and this row is filed against someone else's.
+   *
+   * Scoped to `(file_path, kind, detail)` rather than `(file_path, kind)` so
+   * that a file losing several DIFFERENT uuids keeps one row per uuid: `detail`
+   * embeds the uuid, so this replaces this collision's row and no other.
+   */
+  const deleteForeignCrossFileAnomaly = db.prepare<[filePath: string, detail: string]>(
+    "DELETE FROM anomalies WHERE file_path = ? AND kind = 'cross-file-uuid' AND detail = ?",
+  )
+
+  /**
+   * THE TIE-BREAK, and the reason this is a function rather than three lines
+   * inline: it must be a TOTAL ORDER OVER DATA, never over arrival time.
+   *
+   * Two files in the corpus carry the same uuids under different sessionIds
+   * (measured 2026-08-06: `a332e031…` and `21f1a33d…` in
+   * `-Users-tlj-local-vineo`, 132 shared uuids). `scanCorpus` runs with
+   * concurrency 8, so WHICH of the two reaches `loadSession` first is a race.
+   * Keeping "whoever got here first" would make the surviving row — and every
+   * downstream count, sample draw and label item keyed on it — differ between
+   * two scans of an unchanged corpus. Success criterion 3 requires those two
+   * scans to agree. ADR-0003:106 rejects order-dependence for `cycle` on
+   * exactly this ground; the same rule applies with more at stake, because
+   * this decides which ROWS EXIST rather than how one is labelled.
+   *
+   * The order is lexicographic on `file_path`, which is unique per row in
+   * `files` and stable across runs. The LOWER path wins. There is no claim
+   * that the winner is the "real" or "original" record — the corpus does not
+   * say. Both files' records disagree on `sessionKind` (132/132) and
+   * `gitBranch` (127/132), and NEITHER file carries a `parentSessionId`, so
+   * nothing in the data declares one a fork of the other. This picks a
+   * winner reproducibly; it does not pretend to pick the right one. That is
+   * why the loser is recorded as an anomaly rather than silently dropped.
+   */
+  function incumbentWins(incumbentPath: string, challengerPath: string): boolean {
+    return incumbentPath < challengerPath
+  }
+
+  /**
    * Resolves a project's row id, creating it on first sight. `projects` is
    * small (tens of rows across the whole corpus) so this is a point lookup
    * per file, not a hot path worth batching separately from `loadSession`.
@@ -447,7 +542,80 @@ function createIngestApi(db: Database.Database): IngestApi {
           JSON.stringify(bundle.unknownTypeCounts),
         )
 
+        // CROSS-FILE UUID COLLISIONS, resolved before ANY insert below.
+        //
+        // `records.uuid` is a GLOBAL primary key but `tree.ts`'s `dedupe()`
+        // is per-file, so a uuid appearing in two DIFFERENT files reaches
+        // here undeduplicated and SQLite throws a raw UNIQUE-constraint
+        // error — which is what aborted the 2026-08-06 full scan at 433 of
+        // 2863 files. `deleteSession` above cannot prevent it: it is scoped
+        // to the session being loaded and the other copy belongs to a
+        // different session, in a different file, possibly loaded by an
+        // earlier RUN.
+        //
+        // Computed as a set FIRST, and consulted by all three insert loops,
+        // because `prompts.uuid` and `turns.uuid` are
+        // `REFERENCES records(uuid) ON DELETE CASCADE` with
+        // `foreign_keys = ON` — dropping a record while still inserting its
+        // prompt just trades a UNIQUE violation for an FK violation.
+        //
+        // Note the asymmetry with `duplicate-uuid`: there the FIRST sighting
+        // is kept and later ones dropped, because within one file "first" is
+        // a real, reproducible property of file order. Across files it is a
+        // race between concurrent parse tasks, so `incumbentWins` decides on
+        // path instead. See its comment for why the winner is arbitrary-but-
+        // stable rather than correct.
+        const droppedUuids = new Set<string>()
         for (const record of bundle.records) {
+          const owner = selectUuidOwner.get(record.uuid)
+          // Unowned, or owned by THIS session — the latter is the ordinary
+          // rescan path, where `deleteSession` above has already removed the
+          // rows and this lookup finds nothing. Belt-and-braces on
+          // `session_id` regardless, so a future change to the delete order
+          // cannot turn a rescan into a self-collision that drops everything.
+          if (owner === undefined || owner.session_id === bundle.sessionId) continue
+
+          if (incumbentWins(owner.path, bundle.file.path)) {
+            // The row already in the store wins. Drop ours, and say so.
+            droppedUuids.add(record.uuid)
+            insertAnomaly.run(
+              runId,
+              bundle.file.path,
+              // `line: null`, like `missing-leaf`. `RecordSkeleton` carries no
+              // line number and `domain/corpus.ts` is frozen (ADR-0004), so
+              // this is the honest value rather than a fabricated 0. The uuid
+              // in `detail` is what a reader greps for anyway.
+              null,
+              'cross-file-uuid',
+              'uuid',
+              `uuid ${record.uuid} is also in ${owner.path} (session ${owner.session_id}), which sorts lower and keeps it; this file's copy is dropped`,
+            )
+          } else {
+            // We win. Remove the incumbent's row — NOT via `deleteSession`,
+            // which would delete that entire other session, but by uuid, so
+            // only the colliding records go and the rest of that session
+            // survives. CASCADE takes its prompt/turn rows with it.
+            //
+            // The anomaly is filed against the LOSER's path, not ours, so
+            // that `anomalies.file_path` always names the file whose records
+            // are missing from the store. That is the file a reader needs to
+            // open. It does mean this row is deleted by
+            // `deleteBundleAnomaliesForFile` when the loser is itself
+            // rescanned later — correct, since that rescan re-runs this same
+            // resolution and re-files it.
+            deleteRecordByUuid.run(record.uuid)
+            const detail = `uuid ${record.uuid} is also in ${bundle.file.path} (session ${bundle.sessionId}), which sorts lower and keeps it; this file's copy is dropped`
+            // Delete-then-insert, the same shape as every other anomaly write
+            // here — but against the LOSER's path, which
+            // `deleteBundleAnomaliesForFile` above cannot reach. See that
+            // statement's comment for what accumulates without this.
+            deleteForeignCrossFileAnomaly.run(owner.path, detail)
+            insertAnomaly.run(runId, owner.path, null, 'cross-file-uuid', 'uuid', detail)
+          }
+        }
+
+        for (const record of bundle.records) {
+          if (droppedUuids.has(record.uuid)) continue
           insertRecord.run(
             record.uuid,
             bundle.sessionId,
@@ -461,6 +629,10 @@ function createIngestApi(db: Database.Database): IngestApi {
 
         const isDepth1 = bundle.file.depth === 1 ? 1 : 0
         for (const prompt of bundle.prompts) {
+          // A dropped record takes its prompt with it — `prompts.uuid`
+          // REFERENCES `records(uuid)`, so inserting this would be an FK
+          // violation, i.e. the same abort with a different error code.
+          if (droppedUuids.has(prompt.uuid)) continue
           insertPrompt.run(
             prompt.uuid,
             prompt.sessionId,
@@ -479,6 +651,8 @@ function createIngestApi(db: Database.Database): IngestApi {
         }
 
         for (const turn of bundle.turns) {
+          // Same FK reason as prompts above.
+          if (droppedUuids.has(turn.uuid)) continue
           insertTurn.run(
             turn.uuid,
             turn.sessionId,
@@ -770,6 +944,11 @@ const ZERO_ANOMALY_COUNTS: Readonly<Record<AnomalyKind, number>> = {
   'duplicate-uuid': 0,
   'unexpected-depth': 0,
   'multiple-session-ids': 0,
+  // Unlike every other kind here, this one is written BY this module — see
+  // `claimUuid` in `loadSession`. So this is the only anomaly count in the
+  // system that the store can be nonzero on while `ScanSummary` reports 0;
+  // `corpus/normalize.ts`'s copy of this literal explains why that is correct.
+  'cross-file-uuid': 0,
 }
 
 /** Isolated for readability — `corpusStats` aggregates across most of the schema. */

@@ -142,3 +142,40 @@ One clarification while here, since two documents read as though it were otherwi
 
 - **Timestamps.** Still 100% `Z`-suffixed across the full corpus; zero numeric offsets. `z.iso.datetime()` remains safe.
 - **Record identity.** No `parentUuid` in the current corpus crosses a file boundary — 288,862 of 288,862 references resolve within their own file — no file contains a duplicate uuid, and every file carries exactly one `sessionId`. Stated as measurements rather than laws on purpose: `duplicate-uuid` and `multiple-session-ids` exist as anomaly kinds precisely because a future corpus might break them, and a reader who took these for invariants would be the one to delete the handling. What they license today is the normalizer treating one file as one closed tree, which is what makes per-file concurrency safe with no cross-file join.
+
+  **Superseded in part — see the 2026-08-06 addendum below.** The two measurements above still hold. The unstated third one — that two files' uuid sets are disjoint — does not.
+
+## Addendum, 2026-08-06 — uuids are not unique across files
+
+The paragraph above got the caution right and the coverage wrong. It anticipated `duplicate-uuid` and `multiple-session-ids` breaking, and both are still intact: every file carries exactly one `sessionId`, and no file contains an internal duplicate. What broke is a claim it never wrote down.
+
+`corpus scan --full` died at 433 of 2,863 files with `SQLITE_CONSTRAINT_PRIMARYKEY` on `records.uuid`. Measured cause, on the whole corpus: exactly one file pair shares uuids across a file boundary, 132 of them, both in `-Users-tlj-local-vineo`:
+
+| File                                         | Records | Distinct uuids |
+| -------------------------------------------- | ------: | -------------: |
+| `a332e031-3576-4355-8810-2b310f5dbbfd.jsonl` |     176 |            157 |
+| `21f1a33d-db9c-4697-9cea-218911753273.jsonl` |     179 |            133 |
+
+**The shared records are not copies.** Of the 132, **zero** are identical modulo `sessionId`. All 132 disagree on `sessionKind` — `a332e031` stamps its records `"bg"`, `21f1a33d` stamps none — and 127 disagree on `gitBranch`. Neither file carries a `parentSessionId`, so nothing in the data declares one a fork or resume of the other. Two files independently assert different facts about the same uuid.
+
+### The gap this exposes is about scope, not about anomaly kinds
+
+Both existing uuid-shaped kinds are **per-file**: `duplicate-uuid` is scoped to one file's line order, `multiple-session-ids` to one file's session column. `dedupe()` in `tree.ts` builds a fresh Map per file. Every one of those is correct and none can see this, because `scanCorpus` parses one file per task with no shared index — which is precisely what the paragraph above licenses. The store is the first place both copies coexist, so the store is where the check has to live.
+
+### Decision: identity stays `uuid`; the collision becomes an anomaly
+
+`records.uuid` remains the primary key. `(session_id, uuid)` was considered and rejected on evidence, not taste:
+
+- It is not one key change. `prompts.uuid` and `turns.uuid` are both `TEXT PRIMARY KEY REFERENCES records(uuid)`, so all three tables move to composite keys.
+- `label_items` keys hand-labeled ground truth on `(label_set_id, prompt_uuid)` with deliberately **no** FK to `prompts` (0001_init.sql explains why: a frozen artifact must survive rescans). Under a composite identity `prompt_uuid` stops identifying one prompt, and M0's most expensive human artifact needs a migration and a re-draw.
+- The corpus does not ask for it: 132 records of 334,564, one file pair of 2,863.
+
+So a new kind, `cross-file-uuid`, is added and the losing record is dropped. It is deliberately **not** `duplicate-uuid`, whose cardinality rule ("the first sighting is kept, so it is not the offender") is meaningless here — across files, "first" is whichever of the two a concurrency-8 walk reached first.
+
+**The tie-break is lexicographic on `file_path`, lower wins.** Not arrival order: which file arrives first is a race, and the surviving rows must be identical between two scans of an unchanged corpus or criterion 3 fails. This is the same order-dependence argument this ADR already makes for `cycle`, with more at stake — it decides which rows exist, not how one is labelled. **The winner is arbitrary but stable.** The corpus does not say which record is authoritative, and this does not pretend to know; that is why the loser is recorded rather than silently discarded.
+
+### Consequences
+
+- `cross-file-uuid` is the only `AnomalyKind` emitted by the store rather than by `normalize.ts`. `ScanSummary.anomalyCounts` therefore reports 0 for it while the `anomalies` table reports 132 — a legitimate disagreement, documented at both literals, and not one to "fix" by making them agree.
+- Verified on the live corpus: the scan completes (`finished_at` set), 2,864 files, 676 sessions, `cross-file-uuid: 132` — one per shared uuid, all filed against `a332e031…`, the higher-sorting path. Two independent from-scratch scans agree on 674 of 676 sessions; the two that differ are live transcripts that gained records mid-run, one of them the session doing the scanning.
+- **A caution for whoever changes this next.** The "at most one anomaly per collision" property is emergent, not declared: it holds because the loser's record is deleted, so the conflict lookup finds nothing on any later load. A future resolution that flags instead of deleting reinstates a duplicate row immediately. Measured across all 28 load orderings up to length 4; the redundant guard in `loadSession` is kept for that reason and is a surviving mutant today, which its comment says out loud.
