@@ -151,7 +151,27 @@ export interface BranchStats {
 }
 
 export interface PromptFilter {
-  readonly humanOnly?: boolean
+  /**
+   * `'only'` restricts to `is_human = 1`, `'excluded'` to `is_human = 0`,
+   * and omitting the field draws both. A RENAME of the earlier `humanOnly?:
+   * boolean`, not a widening — `humanOnly?: boolean` read with `=== true`
+   * (`db.ts`) was a latent trap: `{humanOnly: false}` type-checked, read as
+   * "non-human only" at every call site, and silently returned every row,
+   * because the clause it should have added was never written for the
+   * `false` case. A second independent optional boolean (`nonHumanOnly?:
+   * boolean`) would not fix that — it would admit `{humanOnly: true,
+   * nonHumanOnly: true}`, which reads as `is_human = 1 AND is_human = 0` and
+   * silently returns nothing. One string field cannot self-contradict, and
+   * its members make every call site self-documenting rather than requiring
+   * a reader to know that `false` here does NOT mean "non-human".
+   *
+   * `finalPathOnly`/`depth1Only` below stay boolean, deliberately: nothing in
+   * this codebase needs "on an abandoned branch only" or "below depth 1
+   * only", so there is no second state for either to confuse with absence.
+   * Do not "fix" that inconsistency by widening them to match — it would add
+   * two dead states with no caller and no test that could ever exercise them.
+   */
+  readonly human?: 'only' | 'excluded'
   readonly finalPathOnly?: boolean
   /**
    * Restrict to depth-1 records only.
@@ -202,7 +222,7 @@ export interface QueryApi {
    * Criterion 3 requires `label sample --seed 42` to be byte-identical across
    * runs and machines, and a seeded shuffle is only reproducible if its input
    * order is. SQLite returns rows in whatever order the chosen index yields,
-   * which for a `humanOnly` filter tracks rowid allocation — that is, the
+   * which for a `human: 'only'` filter tracks rowid allocation — that is, the
    * order the filesystem walk happened to produce. Reproducible on a fresh
    * database, and quietly not reproducible once the corpus grows and the
    * planner picks differently.

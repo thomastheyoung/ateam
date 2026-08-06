@@ -543,6 +543,90 @@ export function parseReportArgs(argv: readonly string[]): ReportCliOptions {
   }
 }
 
+/**
+ * `label spotcheck draw`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
+ * comment.
+ *
+ * `--seed` and `--out` are REQUIRED, same reasoning as `SAMPLE_FLAG_SCHEMA`'s:
+ * a draw with an implicit seed or written nowhere in particular is exactly
+ * the kind of silently-different-each-time artifact criterion 3 exists to
+ * rule out. NO `--n` FLAG: `bd ateam-59k.1`'s settled design fixes the count
+ * at 50-per-side (`spec:427` derives the whole framing from n=50), so only
+ * `--n-per-side` exists, and it is OPTIONAL — defaulting to 50 — because
+ * exposing an unqualified `--n` would invite confusion with `label sample
+ * --n`'s "total items drawn" meaning when this flag means "per side".
+ */
+export const SPOTCHECK_DRAW_FLAG_SCHEMA = {
+  seed: { type: 'string' },
+  out: { type: 'string' },
+  'n-per-side': { type: 'string' },
+} as const
+
+export interface SpotcheckDrawCliOptions {
+  readonly seed: number
+  readonly out: string
+  readonly nPerSide: number
+}
+
+const DEFAULT_SPOTCHECK_N_PER_SIDE = 50
+
+/**
+ * Parses and validates `label spotcheck draw` arguments.
+ *
+ * ALL validation happens here, before `src/cli/label-spotcheck.ts` opens a
+ * store — same discipline as `parseSampleArgs`'s doc comment states for
+ * `label sample`.
+ */
+export function parseSpotcheckDrawArgs(argv: readonly string[]): SpotcheckDrawCliOptions {
+  const { values } = runParseArgs(argv, SPOTCHECK_DRAW_FLAG_SCHEMA)
+
+  const seed = parseSeedFlag(values.seed)
+  if (values.out === undefined) throw new UsageError('--out is required')
+  const nPerSide =
+    values['n-per-side'] === undefined
+      ? DEFAULT_SPOTCHECK_N_PER_SIDE
+      : parsePositiveIntFlag('n-per-side', values['n-per-side'])
+
+  return { seed, out: values.out, nPerSide }
+}
+
+/**
+ * `label spotcheck score`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc
+ * comment.
+ *
+ * `--in` and `--answers` are both REQUIRED: scoring needs both the drawn
+ * artifact (to confirm the answers file describes the same draw — see
+ * `scoreSpotcheck`'s doc comment, `app/spotcheck.ts`) and the judged answers
+ * themselves. `--json` mirrors `label report`'s flag of the same name.
+ */
+export const SPOTCHECK_SCORE_FLAG_SCHEMA = {
+  in: { type: 'string' },
+  answers: { type: 'string' },
+  json: { type: 'boolean' },
+} as const
+
+export interface SpotcheckScoreCliOptions {
+  readonly in: string
+  readonly answers: string
+  readonly json: boolean
+}
+
+/**
+ * Parses and validates `label spotcheck score` arguments.
+ *
+ * ALL validation happens here, before `src/cli/label-spotcheck.ts` reads
+ * either file — same discipline as every other `parse*Args` function in this
+ * file.
+ */
+export function parseSpotcheckScoreArgs(argv: readonly string[]): SpotcheckScoreCliOptions {
+  const { values } = runParseArgs(argv, SPOTCHECK_SCORE_FLAG_SCHEMA)
+
+  if (values.in === undefined) throw new UsageError('--in is required')
+  if (values.answers === undefined) throw new UsageError('--answers is required')
+
+  return { in: values.in, answers: values.answers, json: values.json ?? false }
+}
+
 const DEFAULT_DB_PATH = 'data/ateam.db'
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[]
 

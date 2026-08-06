@@ -30,6 +30,8 @@ export function usageText(): string {
     '  label review --label-set <id>',
     '  label machine-pass --in <file> --label-set <id> --model <name> [--transport <t>] [--out <file>] [--dry-run]',
     '  label report --label-set <id> [--in <file>] [--json]',
+    '  label spotcheck draw --seed <int> --out <file> [--n-per-side <n>]',
+    '  label spotcheck score --in <file> --answers <file> [--json]',
   ].join('\n')
 }
 
@@ -151,5 +153,43 @@ export function reportUsage(): string {
     '                when omitted, the committed sampleSha256 cannot be verified and the',
     '                sample-identity check reports indeterminate (exit 3), never a silent skip.',
     '  --json        Emit machine-readable JSON instead of a human-readable report.',
+  ].join('\n')
+}
+
+/**
+ * `label spotcheck draw` usage.
+ *
+ * `--seed` and `--out` are required — see `parseSpotcheckDrawArgs`'s doc
+ * comment (`app/args.ts`) for why, and for why there is no unqualified
+ * `--n` (criterion 2 fixes the count at 50-per-side; `--n-per-side` is the
+ * one escape hatch, and it is optional).
+ */
+export function spotcheckDrawUsage(): string {
+  return [
+    'usage: ateam label spotcheck draw --seed <int> --out <file> [--n-per-side <n>]',
+    '',
+    '  --seed          RNG seed, an integer in [0, 2^32). Required.',
+    '  --out           Path to write the serialized spotcheck artifact. Required.',
+    '                  A sibling <out>.answers.json is written alongside it: the',
+    '                  100 promptUuids in shuffled order, each with human: null,',
+    '                  for the operator to fill in and hand to `label spotcheck score`.',
+    '  --n-per-side    Accepted and rejected items to draw each. Defaults to 50.',
+  ].join('\n')
+}
+
+/**
+ * `label spotcheck score` usage.
+ *
+ * `--in` and `--answers` are both required — see `parseSpotcheckScoreArgs`'s
+ * doc comment (`app/args.ts`) for why.
+ */
+export function spotcheckScoreUsage(): string {
+  return [
+    'usage: ateam label spotcheck score --in <file> --answers <file> [--json]',
+    '',
+    '  --in         Path to the spotcheck artifact `label spotcheck draw` wrote. Required.',
+    '  --answers    Path to the judged answers file. Required. Refused if any item',
+    '               still has human: null.',
+    '  --json       Emit machine-readable JSON instead of a human-readable report.',
   ].join('\n')
 }

@@ -1,7 +1,7 @@
 import { promptSha256 } from '../corpus/text.ts'
 import type { Prompt, SampleItem, SampleSpec, SampleStrategy } from '../domain/index.ts'
 import { asLabelSetId, FatalError } from '../domain/index.ts'
-import type { QueryApi } from '../store/types.ts'
+import type { PromptFilter, QueryApi } from '../store/types.ts'
 import { createRng, sampleWithoutReplacement, shuffle } from './random.ts'
 
 /**
@@ -184,21 +184,28 @@ export function drawSample(prompts: readonly Prompt[], spec: SampleSpec): Sample
  * `depth1Only: true` is not optional polish. Spec:264 restricts prompt
  * extraction to depth 1, and under `--full` — which spec:266 mandates for
  * M0's report — depth-3/5 subagent transcripts DO get parsed into `prompts`.
- * `humanOnly`/`finalPathOnly` alone cannot exclude them: a depth-3/5 record
- * can carry `promptSource: "typed"`, `origin.kind: "human"`, and string
- * content indistinguishable from a real human prompt by every field those two
- * clauses read (see `fixtures/corpus/nested-depths/.../agent-outer.jsonl`'s
- * TRIPWIRE-SUBAGENT-PROMPT record, and `verify-independent.ts`'s identical
- * depth check on the independent path). The sample's population must match
- * check 2's depth-1 denominator — a sample drawn from a wider population than
- * the rate it is meant to evaluate would silently include prompts no
- * human-prompt-rate check ever counted.
+ * `human: 'only'`/`finalPathOnly` alone cannot exclude them: a depth-3/5
+ * record can carry `promptSource: "typed"`, `origin.kind: "human"`, and
+ * string content indistinguishable from a real human prompt by every field
+ * those two clauses read (see `fixtures/corpus/nested-depths/.../agent-
+ * outer.jsonl`'s TRIPWIRE-SUBAGENT-PROMPT record, and `verify-
+ * independent.ts`'s identical depth check on the independent path). The
+ * sample's population must match check 2's depth-1 denominator — a sample
+ * drawn from a wider population than the rate it is meant to evaluate would
+ * silently include prompts no human-prompt-rate check ever counted.
+ *
+ * `satisfies PromptFilter`, not a bare `as const`: without it, a typo'd key
+ * (`humanOnly` surviving from the pre-rename shape, say) compiles silently at
+ * this definition site and `prompts()` (`db.ts`) just ignores the field it
+ * does not recognise — unfiltering the whole table with no error anywhere.
+ * `satisfies` keeps the literal's exact type (so downstream `as const`
+ * narrowing still holds) while checking it against the interface.
  */
 export const SAMPLE_PROMPT_FILTER = {
-  humanOnly: true,
+  human: 'only',
   finalPathOnly: true,
   depth1Only: true,
-} as const
+} as const satisfies PromptFilter
 
 /**
  * Draws directly from a store's `QueryApi`. Thin wrapper over `drawSample`

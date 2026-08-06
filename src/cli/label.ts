@@ -26,6 +26,8 @@ import {
   reportUsage,
   reviewUsage,
   sampleUsage,
+  spotcheckDrawUsage,
+  spotcheckScoreUsage,
 } from '../app/usage.ts'
 import { runSampleDraw, serializeSampleMeta } from '../app/sample.ts'
 import { promptSha256 } from '../corpus/text.ts'
@@ -36,6 +38,7 @@ import { runCommand } from '../llm/subprocess.ts'
 import { writeArtifactFile } from './artifact.ts'
 import { createTtyReviewInput } from './review-tty.ts'
 import { runLabelReportCli } from './label-report.ts'
+import { runLabelSpotcheck } from './label-spotcheck.ts'
 
 /**
  * Where the COMMITTED criterion-4 band lands. Not a flag, unlike `--out`:
@@ -54,10 +57,11 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
     subcommand !== 'sample' &&
     subcommand !== 'review' &&
     subcommand !== 'machine-pass' &&
-    subcommand !== 'report'
+    subcommand !== 'report' &&
+    subcommand !== 'spotcheck'
   ) {
     throw new UsageError(
-      `usage: ateam label <sample|review|machine-pass|report> ...\n\n${sampleUsage()}\n\n${reviewUsage()}\n\n${machinePassUsage()}\n\n${reportUsage()}`,
+      `usage: ateam label <sample|review|machine-pass|report|spotcheck> ...\n\n${sampleUsage()}\n\n${reviewUsage()}\n\n${machinePassUsage()}\n\n${reportUsage()}\n\n${spotcheckDrawUsage()}\n\n${spotcheckScoreUsage()}`,
     )
   }
 
@@ -74,6 +78,10 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
 
   if (subcommand === 'report') {
     return runLabelReportCli(cleanArgv, dbPath, logger)
+  }
+
+  if (subcommand === 'spotcheck') {
+    return runLabelSpotcheck(cleanArgv, dbPath, logger)
   }
 
   const options = parseSampleArgs(cleanArgv) // throws UsageError before any store opens

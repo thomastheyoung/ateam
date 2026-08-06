@@ -310,7 +310,7 @@ describe('runSampleDraw — small-population warning', () => {
 })
 
 describe('runSampleDraw — passes the depth-1-bounded filter through drawSampleFromStore', () => {
-  it('the underlying store query is asked for humanOnly + finalPathOnly + depth1Only', () => {
+  it('the underlying store query is asked for human: only + finalPathOnly + depth1Only', () => {
     const { query, seen } = fakeQuery(population(5))
     const { labels } = fakeLabels()
 
@@ -320,7 +320,7 @@ describe('runSampleDraw — passes the depth-1-bounded filter through drawSample
     )
 
     expect(seen).toHaveLength(1)
-    expect(seen[0]).toEqual({ humanOnly: true, finalPathOnly: true, depth1Only: true })
+    expect(seen[0]).toEqual({ human: 'only', finalPathOnly: true, depth1Only: true })
   })
 })
 

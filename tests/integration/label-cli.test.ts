@@ -72,8 +72,9 @@ async function buildFullyScannedStore(root: string): Promise<{ readonly dbPath: 
  * A hand-built corpus tree, distinct from `fixtures/corpus/nested-depths/`
  * (frozen, not writable here) but reproducing exactly the property that
  * fixture's own doc comment names: a depth-3 record that is indistinguishable
- * from a real depth-1 human prompt by every field `humanOnly`/`finalPathOnly`
- * read (same `promptSource: "typed"`, `origin.kind: "human"`, string content).
+ * from a real depth-1 human prompt by every field `human: 'only'`/
+ * `finalPathOnly` read (same `promptSource: "typed"`, `origin.kind: "human"`,
+ * string content).
  *
  * `fixtures/corpus/nested-depths/` gives every file the SAME `sessionId`
  * (`"s-depth"`) — correct for the schema-layer tests it was built for
@@ -239,8 +240,8 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
   /**
    * THE GATE (task brief's acceptance test): under `--full`, a depth-3
    * subagent transcript's record enters `prompts`, and it is indistinguishable
-   * from a real depth-1 human prompt by every field `humanOnly`/`finalPathOnly`
-   * read (`buildTripwireTree`'s doc comment explains why this tree, not the
+   * from a real depth-1 human prompt by every field `human: 'only'`/
+   * `finalPathOnly` read (`buildTripwireTree`'s doc comment explains why this tree, not the
    * frozen `fixtures/corpus/nested-depths/`, is what proves this end to end
    * through a real store). Through the full `label sample` CLI path, against a
    * REAL `--full`-scanned SQLite store, the tripwire string must never appear
@@ -283,18 +284,18 @@ describe('label sample — CLI wiring (ateam-cim.35)', () => {
   })
 
   /**
-   * Confirms the tripwire record really would pass `humanOnly`/`finalPathOnly`
-   * in isolation — otherwise the test above would trivially pass for the wrong
-   * reason (the filter rejecting it on some OTHER field, not depth gating).
-   * Same idiom as `tests/integration/fixtures.test.ts`'s identical check at
-   * the schema layer.
+   * Confirms the tripwire record really would pass `human: 'only'`/
+   * `finalPathOnly` in isolation — otherwise the test above would trivially
+   * pass for the wrong reason (the filter rejecting it on some OTHER field,
+   * not depth gating). Same idiom as `tests/integration/fixtures.test.ts`'s
+   * identical check at the schema layer.
    */
-  it('the tripwire record would pass humanOnly + finalPathOnly if depth1Only were dropped', async () => {
+  it('the tripwire record would pass human: only + finalPathOnly if depth1Only were dropped', async () => {
     const { root } = buildTripwireTree()
     const { dbPath } = await buildFullyScannedStore(root)
     const store = openStore({ path: dbPath, readonly: true })
     try {
-      const withoutDepthGate = store.query.prompts({ humanOnly: true, finalPathOnly: true })
+      const withoutDepthGate = store.query.prompts({ human: 'only', finalPathOnly: true })
       expect(withoutDepthGate.some((p) => p.text === 'TRIPWIRE-SUBAGENT-PROMPT')).toBe(true)
     } finally {
       store.close()

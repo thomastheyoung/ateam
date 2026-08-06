@@ -110,6 +110,37 @@ export default defineConfig({
         // defensive arms — every branch in it is reachable and directly
         // tested, so the exemption `review.ts` earns does not apply here.
         'src/app/sample.ts': { lines: 90, branches: 90, functions: 90 },
+        // `label spotcheck`'s pure core and use-case layer (ateam-59k.1).
+        // Criterion 2 is "the only check in M0 that catches the
+        // implementation and the spec sharing a misreading" (spec:427-429) —
+        // a bug in `rejectionReason`'s R1-R4 partition or `allocateStrata`'s
+        // disproportionate draw produces a plausible-looking spotcheck that
+        // silently fails to probe the one cell (R3) it exists to probe, with
+        // nothing crashing. Same "plausible wrong answer, not a failure"
+        // argument as `review.ts`/`sample.ts` above, so the same 90-line/90-
+        // function bar applies to both files. `app/spotcheck.ts` has no
+        // `instanceof`/`code ===` guards and clears 90 branches outright.
+        //
+        // `label/spotcheck.ts` is armed at 85 branches, not 90, on
+        // `verify.ts`'s precedent above: `allocateStrata`'s water-fill loop
+        // indexes `allocation[i]`/`bucketSizes[i]` inside `for (i = 0; i < k;
+        // ...)`, always in range by construction, but `tsconfig.json`'s
+        // `noUncheckedIndexedAccess` forces every such read through `?? 0`
+        // regardless — each one is an unreachable defensive branch the type
+        // system cannot see is impossible, the same shape as
+        // `verify-render.ts`'s `CHECK_SPECS.find(...) === undefined` guard.
+        // `allocateStrata`'s own `capacity[0]` re-check after an already-
+        // proven `capacity.length > 0` is the same pattern once more.
+        // Measured directly before arming: 100/88.57/100/100
+        // (stmts/branch/func/lines) — the 8 branches short of 90 are exactly
+        // these `?? 0`/`!== undefined` guards; every OTHER branch in the file
+        // (both `rejectionReason`'s R1-R4 partition and every reachable path
+        // through the water-fill loop, including the two-pass reclaim and
+        // early-break cases) is directly tested. Forcing 90 here would mean
+        // writing a test that cannot fail to cover a line that cannot break
+        // (`bd memories mutating-the-subject-is-not-enough`).
+        'src/label/spotcheck.ts': { lines: 90, branches: 85, functions: 90 },
+        'src/app/spotcheck.ts': { lines: 90, branches: 90, functions: 90 },
         // The subprocess classifier and the transport seam. Same rule as the
         // two above: a bug here is a plausible wrong answer, not a failure.
         // `cli-classifier.ts` maps a CLI envelope onto labels — a mis-parse

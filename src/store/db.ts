@@ -644,7 +644,8 @@ function createQueryApi(db: Database.Database): QueryApi {
       const clauses: string[] = []
       const params: (string | number)[] = []
 
-      if (filter.humanOnly === true) clauses.push('p.is_human = 1')
+      if (filter.human === 'only') clauses.push('p.is_human = 1')
+      if (filter.human === 'excluded') clauses.push('p.is_human = 0')
       if (filter.finalPathOnly === true) clauses.push('p.on_final_path = 1')
       if (filter.depth1Only === true) clauses.push('p.is_depth1 = 1')
       if (filter.projectDir !== undefined) {
