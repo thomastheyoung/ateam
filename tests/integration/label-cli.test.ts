@@ -8,7 +8,12 @@ import { runScan, type ScanDeps, type ScanSink } from '../../src/app/scan.ts'
 import { READER_VERSION, buildArgsJson } from '../../src/app/reader-version.ts'
 import * as loggingModule from '../../src/domain/logging.ts'
 import { silentLogger, type Logger, type LogFields } from '../../src/domain/logging.ts'
-import { DEFAULT_CONCURRENCY, EXIT_OK, asLabelSetId } from '../../src/domain/index.ts'
+import {
+  DEFAULT_CONCURRENCY,
+  EXIT_CHECK_FAILED,
+  EXIT_OK,
+  asLabelSetId,
+} from '../../src/domain/index.ts'
 import type { ScanOptions } from '../../src/domain/corpus.ts'
 import { fixturePath } from '../helpers/fixtures.ts'
 import {
@@ -142,6 +147,151 @@ function captureStdout(): { readonly text: () => string; readonly restore: () =>
     },
   }
 }
+
+/** Mirrors `captureStdout`, for the refusal path's stderr diagnosis. */
+function captureStderr(): { readonly text: () => string; readonly restore: () => void } {
+  const chunks: string[] = []
+  const spy = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation((chunk: string | Uint8Array): boolean => {
+      chunks.push(String(chunk))
+      return true
+    })
+  return {
+    text: () => chunks.join(''),
+    restore: () => {
+      spy.mockRestore()
+    },
+  }
+}
+
+describe('label sample — partial-store refusal (ateam-bk8)', () => {
+  /**
+   * A fully scanned store with one extra `beginRun` that never finishes —
+   * exactly what `runScan`'s abort path leaves behind (app/scan.ts PROPERTY
+   * 2). The FINISHED scan comes first deliberately: that is the store whose
+   * `lastScanRunId` reads healthy while its contents are a crashed run's, and
+   * it is the case a guard written against the check-8 fence would miss.
+   */
+  async function buildPartiallyScannedStore(root: string): Promise<{ readonly dbPath: string }> {
+    const { dbPath } = await buildFullyScannedStore(root)
+    const store = openStore({ path: dbPath })
+    try {
+      store.ingest.beginRun({ readerVersion: READER_VERSION, argsJson: '{}' })
+    } finally {
+      store.close()
+    }
+    return { dbPath }
+  }
+
+  it('writes NO artifact, creates NO label set, and exits 3', async () => {
+    const { dbPath } = await buildPartiallyScannedStore(NESTED_ROOT)
+    const outPath = join(makeTempDir('label-cli-refused'), 'sample.json')
+    const stdout = captureStdout()
+    const stderr = captureStderr()
+    try {
+      const code = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '5',
+        '--seed',
+        '1',
+        '--out',
+        outPath,
+      ])
+
+      expect(code).toBe(EXIT_CHECK_FAILED)
+
+      // THE PROPERTY THAT MATTERS: no file on disk. An artifact that exists is
+      // an artifact that can be hand-labeled by mistake, which is the entire
+      // cost this refusal exists to avoid.
+      expect(() => readFileBytes(outPath)).toThrow()
+      // ...and no sibling meta file either.
+      expect(() => readFileBytes(`${outPath}.meta.json`)).toThrow()
+
+      // Nothing recorded in the store.
+      const store = openStore({ path: dbPath, readonly: true })
+      try {
+        expect(store.labels.sampleItems(asLabelSetId(1))).toHaveLength(0)
+      } finally {
+        store.close()
+      }
+
+      // The diagnosis goes to stderr, and stdout stays empty — a pipeline
+      // capturing stdout must not receive prose where a path used to be.
+      expect(stderr.text()).toContain('REFUSING TO DRAW')
+      expect(stdout.text()).toBe('')
+    } finally {
+      stderr.restore()
+      stdout.restore()
+    }
+  })
+
+  it('--no-store is refused too, leaving no artifact behind', async () => {
+    // `--no-store` skips the store record, not the pool check. The artifact it
+    // would write is exactly as labelable as a recorded one.
+    const { dbPath } = await buildPartiallyScannedStore(NESTED_ROOT)
+    const outPath = join(makeTempDir('label-cli-refused-nostore'), 'sample.json')
+    const stdout = captureStdout()
+    const stderr = captureStderr()
+    try {
+      const code = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '5',
+        '--seed',
+        '1',
+        '--out',
+        outPath,
+        '--no-store',
+      ])
+
+      expect(code).toBe(EXIT_CHECK_FAILED)
+      expect(() => readFileBytes(outPath)).toThrow()
+    } finally {
+      stderr.restore()
+      stdout.restore()
+    }
+  })
+
+  it('a clean store still draws and exits 0, with pool provenance in the meta file', async () => {
+    // The control, plus the provenance half of ateam-bk8: without this, a
+    // refusal that fired unconditionally would pass both tests above and
+    // `label sample` would never draw again.
+    const { dbPath } = await buildFullyScannedStore(NESTED_ROOT)
+    const outPath = join(makeTempDir('label-cli-clean'), 'sample.json')
+    const stdout = captureStdout()
+    try {
+      const code = await runLabel([
+        'sample',
+        '--db',
+        dbPath,
+        '--n',
+        '5',
+        '--seed',
+        '1',
+        '--out',
+        outPath,
+      ])
+      expect(code).toBe(EXIT_OK)
+
+      const meta = JSON.parse(readFileBytes(`${outPath}.meta.json`).toString('utf8')) as {
+        pool: Record<string, number>
+      }
+      // Real numbers from a real scan, not a fixture literal: the pool must
+      // describe the store that actually produced the draw.
+      expect(meta.pool.unfinishedScanRuns).toBe(0)
+      expect(meta.pool.filesSeen).toBeGreaterThan(0)
+      expect(meta.pool.projects).toBeGreaterThan(0)
+    } finally {
+      stdout.restore()
+    }
+  })
+})
 
 describe('label sample — CLI wiring (ateam-cim.35)', () => {
   it('draws, writes --out, prints a label set id, and exits EXIT_OK', async () => {

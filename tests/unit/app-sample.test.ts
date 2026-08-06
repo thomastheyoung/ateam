@@ -11,8 +11,15 @@ import {
   type SampleSpec,
 } from '../../src/domain/index.ts'
 import type { LogFields, Logger } from '../../src/domain/logging.ts'
-import type { LabelApi, PromptFilter, QueryApi } from '../../src/store/types.ts'
-import { runSampleDraw, serializeSampleMeta, type SampleDrawDeps } from '../../src/app/sample.ts'
+import { RATES_VERSION } from '../../src/domain/tokens.ts'
+import type { CorpusStats, LabelApi, PromptFilter, QueryApi } from '../../src/store/types.ts'
+import {
+  runSampleDraw,
+  serializeSampleMeta,
+  type SampleDrawDeps,
+  type SampleDrawResult,
+  type SamplePoolProvenance,
+} from '../../src/app/sample.ts'
 import { drawSampleFromStore, serializeSample } from '../../src/label/sample.ts'
 
 /**
@@ -44,17 +51,70 @@ function population(n: number): Prompt[] {
   )
 }
 
-/** Records the filter it was handed; throws on any other QueryApi call. */
-function fakeQuery(prompts: readonly Prompt[]): { readonly query: QueryApi; seen: PromptFilter[] } {
+/**
+ * A `CorpusStats` describing a CLEAN, non-trivial store.
+ *
+ * `runSampleDraw` reads `corpusStats()` on every call now (`ateam-bk8`'s
+ * partial-store refusal), so this is the fixture that keeps every OTHER test
+ * in this file on the draw path instead of the refusal path. Default
+ * `unfinishedScanRuns: 0` is the load-bearing field; the rest exist so the
+ * `pool` provenance assertions have distinguishable numbers to check rather
+ * than a wall of zeros that would let a field-mixup pass.
+ */
+function cleanStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
+  return {
+    filesSeen: 2864,
+    filesParsed: 675,
+    filesParsedDepth1: 675,
+    sessions: 676,
+    projects: 41,
+    totalUserRecords: 90342,
+    humanPrompts: 1011,
+    humanPromptRateDepth1: 0.0363,
+    byModel: [],
+    ratesVersion: RATES_VERSION,
+    unknownTypeCounts: {},
+    anomalyCounts: {
+      'corrupt-line': 0,
+      'unknown-record-type': 0,
+      'schema-mismatch': 0,
+      'missing-leaf': 0,
+      'orphan-record': 0,
+      cycle: 0,
+      'duplicate-uuid': 0,
+      'unexpected-depth': 0,
+      'multiple-session-ids': 0,
+      'cross-file-uuid': 0,
+    },
+    rejectionsByField: [],
+    branchStats: { sessionsWithBranches: 88, abandonedPrompts: 214, finalPathPrompts: 797 },
+    lastScanRunId: 3,
+    lastScanFinishedAt: '2026-08-06T04:00:00.000Z',
+    unfinishedScanRuns: 0,
+    ...overrides,
+  }
+}
+
+/**
+ * Records the filter it was handed; throws on any other QueryApi call.
+ *
+ * `corpusStats` used to throw `'not expected'` here, which encoded a real
+ * contract: the draw did not consult corpus-level stats. `ateam-bk8` changed
+ * that contract deliberately — the draw must now refuse on a partial store —
+ * so the fake serves a clean `CorpusStats` by default and takes an override
+ * for the tests that exercise the refusal.
+ */
+function fakeQuery(
+  prompts: readonly Prompt[],
+  stats: CorpusStats = cleanStats(),
+): { readonly query: QueryApi; seen: PromptFilter[] } {
   const seen: PromptFilter[] = []
   const query: QueryApi = {
     prompts(filter: PromptFilter): readonly Prompt[] {
       seen.push(filter)
       return prompts
     },
-    corpusStats: () => {
-      throw new Error('not expected')
-    },
+    corpusStats: () => stats,
     depth1UserRecordCount: () => {
       throw new Error('not expected')
     },
@@ -98,6 +158,22 @@ function fakeLabels(): {
   return { labels, calls }
 }
 
+/**
+ * `runSampleDraw` narrowed to its success arm, for the tests that are about
+ * the DRAW rather than about the refusal.
+ *
+ * The `expect` is not ceremony: `runSampleDraw` now returns a union, and a
+ * cast (`as SampleDrawResult`) would let a test that accidentally hits the
+ * refusal path fail later with `undefined is not a function` somewhere in the
+ * assertions, instead of here with the reason. Tests that WANT the refusal
+ * call `runSampleDraw` directly and assert on `ok: false`.
+ */
+function drawOk(deps: SampleDrawDeps, opts: Parameters<typeof runSampleDraw>[1]): SampleDrawResult {
+  const result = runSampleDraw(deps, opts)
+  if (!result.ok) throw new Error(`expected a successful draw, got refusal: ${result.detail}`)
+  return result
+}
+
 /** A logger that records warn() calls without printing anything. */
 function recordingLogger(): { readonly logger: Logger; readonly warnings: LogFields[] } {
   const warnings: LogFields[] = []
@@ -113,12 +189,139 @@ function recordingLogger(): { readonly logger: Logger; readonly warnings: LogFie
   return { logger, warnings }
 }
 
+describe('runSampleDraw — partial-store refusal (ateam-bk8)', () => {
+  it('refuses to draw when a scan never finished', () => {
+    const { query } = fakeQuery(population(10), cleanStats({ unfinishedScanRuns: 1 }))
+    const { labels, calls } = fakeLabels()
+
+    const result = runSampleDraw(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: false },
+    )
+
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.reason).toBe('partial-store')
+    // Nothing was recorded — asserted directly, not inferred from `ok: false`.
+    expect(calls).toHaveLength(0)
+  })
+
+  it('draws normally on a clean store', () => {
+    // The control that keeps the guard honest: without it, a refusal hardcoded
+    // to fire unconditionally passes every assertion above, and `label sample`
+    // would never draw again.
+    const { query } = fakeQuery(population(10))
+    const { labels } = fakeLabels()
+
+    const result = runSampleDraw(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: false },
+    )
+
+    expect(result.ok).toBe(true)
+  })
+
+  it('refuses under --no-store too', () => {
+    // `--no-store` chooses not to RECORD the draw; it does not assert the pool
+    // is sound, and the artifact it writes is exactly as labelable as a
+    // recorded one. A guard that only fired when persisting would leave the
+    // biased file on disk, which is the artifact that actually gets labeled.
+    const { query } = fakeQuery(population(10), cleanStats({ unfinishedScanRuns: 1 }))
+    const { labels } = fakeLabels()
+
+    const result = runSampleDraw(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: true },
+    )
+
+    expect(result.ok).toBe(false)
+  })
+
+  it('names the numbers an operator needs, not just that something is wrong', () => {
+    const { query } = fakeQuery(
+      population(10),
+      cleanStats({ unfinishedScanRuns: 2, filesSeen: 2863, filesParsed: 1849, projects: 24 }),
+    )
+    const { labels } = fakeLabels()
+
+    const result = runSampleDraw(
+      { query, labels, logger: silentLogger },
+      { n: 200, seed: 42, strategy: 'uniform', noStore: false },
+    )
+
+    if (result.ok) throw new Error('expected a refusal')
+    // The real ateam-bk8 numbers. A detail that said only "partial store"
+    // would leave the operator unable to tell a one-file shortfall from the
+    // two-thirds truncation that actually happened.
+    expect(result.detail).toContain('2 scan runs')
+    expect(result.detail).toContain('1849 of 2863')
+    expect(result.detail).toContain('24 projects')
+  })
+
+  it('does not consult the prompt population at all before refusing', () => {
+    // The refusal comes BEFORE the draw, so nothing is constructed that a
+    // caller could be tempted to write. `seen` staying empty is the evidence:
+    // `drawSampleFromStore` is what calls `query.prompts`.
+    const { query, seen } = fakeQuery(population(10), cleanStats({ unfinishedScanRuns: 1 }))
+    const { labels } = fakeLabels()
+
+    runSampleDraw(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: false },
+    )
+
+    expect(seen).toHaveLength(0)
+  })
+})
+
+describe('runSampleDraw — pool provenance (ateam-bk8)', () => {
+  it('reports the pool as the store measured it at draw time', () => {
+    const { query } = fakeQuery(population(10))
+    const { labels } = fakeLabels()
+
+    const result = drawOk(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: false },
+    )
+
+    // Field-by-field against `cleanStats`'s distinct values — a `toEqual`
+    // against a re-derived object would agree with itself by construction,
+    // and every field here is deliberately a different number so a
+    // transposition (sessions into projects, say) cannot hide.
+    expect(result.pool).toEqual({
+      filesSeen: 2864,
+      filesParsed: 675,
+      projects: 41,
+      sessions: 676,
+      humanPrompts: 1011,
+      unfinishedScanRuns: 0,
+    })
+  })
+
+  it('carries unfinishedScanRuns as 0 rather than omitting it', () => {
+    // Positive evidence that the guard was satisfied, not the absence of
+    // evidence that it fired — see `SamplePoolProvenance`'s doc comment. An
+    // artifact from an older binary is then distinguishable from one written
+    // under the guard.
+    const { query } = fakeQuery(population(10))
+    const { labels } = fakeLabels()
+
+    const result = drawOk(
+      { query, labels, logger: silentLogger },
+      { n: 5, seed: 1, strategy: 'uniform', noStore: false },
+    )
+
+    expect(result.pool.unfinishedScanRuns).toBe(0)
+    expect(Object.keys(result.pool)).toContain('unfinishedScanRuns')
+  })
+})
+
 describe('runSampleDraw — store wiring', () => {
   it('calls LabelApi.createSample unless --no-store, and returns its id', () => {
     const { query } = fakeQuery(population(10))
     const { labels, calls } = fakeLabels()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: false },
     )
@@ -134,7 +337,7 @@ describe('runSampleDraw — store wiring', () => {
     const { query } = fakeQuery(population(10))
     const { labels, calls } = fakeLabels()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: true },
     )
@@ -147,13 +350,13 @@ describe('runSampleDraw — store wiring', () => {
     const { query } = fakeQuery(population(10))
     const { labels } = fakeLabels()
 
-    const stored = runSampleDraw(
+    const stored = drawOk(
       { query, labels, logger: silentLogger },
       { n: 3, seed: 2, strategy: 'uniform', noStore: false },
     )
     expect(stored.persist()).not.toBeUndefined()
 
-    const unstored = runSampleDraw(
+    const unstored = drawOk(
       { query, labels, logger: silentLogger },
       { n: 3, seed: 2, strategy: 'uniform', noStore: true },
     )
@@ -166,7 +369,7 @@ describe('runSampleDraw — persist() is a thunk, not an effect already performe
     const { query } = fakeQuery(population(10))
     const { labels, calls } = fakeLabels()
 
-    runSampleDraw(
+    drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: false },
     )
@@ -197,7 +400,7 @@ describe('runSampleDraw — persist() is a thunk, not an effect already performe
     // If runSampleDraw called createSample eagerly (the original defect this
     // change fixes), this would throw. It must not.
     expect(() =>
-      runSampleDraw(
+      drawOk(
         { query, labels: explodingLabels, logger: silentLogger },
         { n: 5, seed: 1, strategy: 'uniform', noStore: false },
       ),
@@ -208,7 +411,7 @@ describe('runSampleDraw — persist() is a thunk, not an effect already performe
     const { query } = fakeQuery(population(10))
     const { labels, calls } = fakeLabels()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: false },
     )
@@ -223,7 +426,7 @@ describe('runSampleDraw — persist() is a thunk, not an effect already performe
     const { query } = fakeQuery(population(10))
     const { labels, calls } = fakeLabels()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: true },
     )
@@ -242,8 +445,8 @@ describe('runSampleDraw — byte-identity (criterion 3)', () => {
     const deps: SampleDrawDeps = { query, labels, logger: silentLogger }
     const opts = { n: 10, seed: 42, strategy: 'uniform' as const, noStore: false }
 
-    const first = runSampleDraw(deps, opts)
-    const second = runSampleDraw(deps, opts)
+    const first = drawOk(deps, opts)
+    const second = drawOk(deps, opts)
 
     // Neither draw has recorded anything yet — persist() is a thunk, so the
     // ids below are assigned in the order persist() is CALLED, not the order
@@ -267,10 +470,7 @@ describe('runSampleDraw — byte-identity (criterion 3)', () => {
     const { labels } = fakeLabels()
     const spec = { n: 6, seed: 7, strategy: 'uniform' as const }
 
-    const result = runSampleDraw(
-      { query, labels, logger: silentLogger },
-      { ...spec, noStore: true },
-    )
+    const result = drawOk({ query, labels, logger: silentLogger }, { ...spec, noStore: true })
 
     // fakeQuery ignores the filter and always returns the full population, so
     // calling drawSampleFromStore directly with the same query/spec draws
@@ -288,7 +488,7 @@ describe('runSampleDraw — small-population warning', () => {
     const { labels } = fakeLabels()
     const { logger, warnings } = recordingLogger()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger },
       { n: 10, seed: 1, strategy: 'uniform', noStore: true },
     )
@@ -303,7 +503,7 @@ describe('runSampleDraw — small-population warning', () => {
     const { labels } = fakeLabels()
     const { logger, warnings } = recordingLogger()
 
-    runSampleDraw({ query, labels, logger }, { n: 10, seed: 1, strategy: 'uniform', noStore: true })
+    drawOk({ query, labels, logger }, { n: 10, seed: 1, strategy: 'uniform', noStore: true })
 
     expect(warnings).toHaveLength(0)
   })
@@ -314,7 +514,7 @@ describe('runSampleDraw — passes the depth-1-bounded filter through drawSample
     const { query, seen } = fakeQuery(population(5))
     const { labels } = fakeLabels()
 
-    runSampleDraw(
+    drawOk(
       { query, labels, logger: silentLogger },
       { n: 5, seed: 1, strategy: 'uniform', noStore: true },
     )
@@ -330,7 +530,7 @@ describe('serializeSample cross-check (sanity, not a re-test of label/sample.ts)
     const { query } = fakeQuery(prompts)
     const { labels } = fakeLabels()
 
-    const result = runSampleDraw(
+    const result = drawOk(
       { query, labels, logger: silentLogger },
       { n: 4, seed: 3, strategy: 'uniform', noStore: true },
     )
@@ -348,6 +548,17 @@ describe('serializeSampleMeta (ateam-cim.43)', () => {
     spec: { n: 5, seed: 42, strategy: 'uniform' as const },
     artifactPath: 'out/sample.json',
     artifactSha256: 'a'.repeat(64),
+    // `ateam-bk8`. Distinct values per field so a serializer that dropped or
+    // transposed one is visible in the assertions below rather than hidden by
+    // repeated numbers.
+    pool: {
+      filesSeen: 2864,
+      filesParsed: 675,
+      projects: 41,
+      sessions: 676,
+      humanPrompts: 1011,
+      unfinishedScanRuns: 0,
+    } satisfies SamplePoolProvenance,
   }
 
   it('is pure: the same input produces byte-identical output on repeated calls', () => {
@@ -381,7 +592,32 @@ describe('serializeSampleMeta (ateam-cim.43)', () => {
       'spec',
       'artifactPath',
       'artifactSha256',
+      // APPENDED, never inserted mid-list (`ateam-bk8`). Existing meta files
+      // on disk were written without it; keeping the prior seven keys in
+      // their original positions means an old file and a new one differ by an
+      // addition at the end rather than by a wholesale reordering, which is
+      // what keeps a diff of two meta files readable.
+      'pool',
     ])
+  })
+
+  it('nests every pool field, in declaration order', () => {
+    // Kills: a flattened `poolProjects`/`poolFilesSeen` spread onto the top
+    // level (which would pass the key-order test above only until the next
+    // field is added), and a dropped field — `projects` in particular, the
+    // number that made ateam-bk8 legible.
+    const json = serializeSampleMeta(sampleMeta)
+    const parsed = JSON.parse(json) as { pool: Record<string, unknown> }
+    expect(Object.keys(parsed.pool)).toEqual([
+      'filesSeen',
+      'filesParsed',
+      'projects',
+      'sessions',
+      'humanPrompts',
+      'unfinishedScanRuns',
+    ])
+    expect(parsed.pool.projects).toBe(41)
+    expect(parsed.pool.humanPrompts).toBe(1011)
   })
 
   it('the injected createdAt timestamp appears verbatim, never recomputed', () => {

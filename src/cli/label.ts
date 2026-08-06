@@ -10,7 +10,7 @@
  * why). `src/cli/**` is excluded from coverage, so anything with a decision in
  * it would be untested by construction the moment it landed here.
  */
-import { EXIT_OK, EXIT_USAGE } from '../domain/errors.ts'
+import { EXIT_CHECK_FAILED, EXIT_OK, EXIT_USAGE } from '../domain/errors.ts'
 import { createLogger, type Logger } from '../domain/logging.ts'
 import { readFileBytes } from '../corpus/fs.ts'
 import { openStore } from '../store/db.ts'
@@ -97,6 +97,29 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
         noStore: options.noStore,
       },
     )
+
+    // `ateam-bk8`. A refusal writes NOTHING and records NOTHING — see
+    // `runSampleDraw`'s REFUSAL ruling for why a sample refuses where `corpus
+    // stats` merely degrades. `SampleDrawRefused` carries no `artifactJson`
+    // and no `persist`, so the two lines below this block cannot run against
+    // it even if this early return were deleted; the type is the enforcement,
+    // this branch is the message.
+    //
+    // stderr, not stdout: nothing was produced, and a pipeline capturing
+    // stdout must not receive prose where an artifact path used to be.
+    if (!result.ok) {
+      process.stderr.write(
+        [
+          `!! REFUSING TO DRAW — this store is PARTIAL`,
+          `   ${result.detail}`,
+          `   Re-run \`ateam corpus scan --full\` against a fresh store, then draw again.`,
+          `   Nothing was written and no label set was created.`,
+          ``,
+        ].join('\n'),
+      )
+      return EXIT_CHECK_FAILED
+    }
+
     // ORDER MATTERS: artifact to disk FIRST, store record second. A failed
     // write then leaves nothing recorded and nothing written, instead of a
     // label set committed to the store whose id the operator never saw and
@@ -137,6 +160,9 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
             spec: { n: options.n, seed: options.seed, strategy: options.strategy },
             artifactPath: options.out,
             artifactSha256: promptSha256(result.artifactJson),
+            // Measured at draw time by `runSampleDraw`, not re-queried here —
+            // see `SampleDrawResult.pool` (`ateam-bk8`).
+            pool: result.pool,
           }),
         )
       } catch (cause) {
