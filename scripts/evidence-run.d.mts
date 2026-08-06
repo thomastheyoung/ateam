@@ -1,0 +1,58 @@
+/**
+ * Types for `evidence-run.mjs`'s one export.
+ *
+ * The script is plain JavaScript (it runs from lefthook and from a bare
+ * terminal, with no build step), but `assertSnapshots` is imported by
+ * `tests/integration/evidence-run.test.ts` and its contract is worth checking:
+ * every field named here is one the assertions branch on, so a rename that
+ * silently turned a check into a comparison against `undefined` would be
+ * exactly the "check that cannot fail" the script exists to prevent.
+ */
+
+/** A parsed `corpus stats --json` dump. */
+export interface EvidenceSnapshot {
+  /** Nonzero means the store is PARTIAL — some scan died before `finishRun`. */
+  readonly unfinishedScanRuns: number
+  /** The latest FINISHED run, or null if no scan has ever completed. */
+  readonly lastScanRunId: number | null
+  /** Diagnostic only, never a fence — millisecond resolution collides. */
+  readonly lastScanFinishedAt: string | null
+  readonly [field: string]: unknown
+}
+
+export interface EvidenceSnapshotInput {
+  readonly scan1Status: number
+  readonly scan2Status: number
+  readonly stats1Status: number
+  readonly stats2Status: number
+  readonly stats1: EvidenceSnapshot
+  readonly stats2: EvidenceSnapshot
+}
+
+/**
+ * One rendered verdict. `check` is the invariant's name; `verdict` is whether
+ * it held. Both are needed — the name alone is printed on either path, so a
+ * caller that matches on the name without the verdict cannot tell a pass from
+ * a failure.
+ */
+export interface EvidenceAssertionLine {
+  readonly verdict: 'ok' | 'FAIL'
+  readonly check: string
+  readonly detail?: string
+}
+
+export interface EvidenceAssertionResult {
+  /** Empty iff the run is admissible as evidence. */
+  readonly failures: readonly { readonly check: string; readonly detail: string }[]
+  readonly lines: readonly EvidenceAssertionLine[]
+  /** Content fields that changed between the two scans. */
+  readonly drifted: readonly { readonly key: string; readonly a: string; readonly b: string }[]
+}
+
+/**
+ * The evidence-run checks, as a pure function over two snapshots.
+ *
+ * Extracted from the driver because every check is observable only on a state
+ * a working run cannot produce — see the implementation's doc comment.
+ */
+export function assertSnapshots(input: EvidenceSnapshotInput): EvidenceAssertionResult

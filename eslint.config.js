@@ -158,6 +158,41 @@ export default tseslint.config(
     },
   },
 
+  // `evidence-run.test.ts` spawns the evidence script the way an operator does.
+  //
+  // Same shape as the privacy-guard exemption above, and named by exact path
+  // for the same reason: a blanket `tests/**` would drop the restriction
+  // everywhere, including in tests that could then spawn against the real
+  // corpus.
+  //
+  // The subprocess is again the point rather than an incidental detail. The
+  // script's EXIT CODE is its verdict — that is the entire defect it exists to
+  // fix (`ateam-atn`: a procedure read stdout and ignored the code, reporting
+  // a false PASS over two crashed scans). A test that imported the driver
+  // in-process would verify something an operator never runs, which for a
+  // check whose job is to make bad evidence inadmissible is not a trade worth
+  // making. Note that the assertion LOGIC is imported and tested directly —
+  // only the end-to-end refusals need the spawn.
+  //
+  // Scoped to `no-restricted-imports` alone, so node:fs stays barred here.
+  {
+    files: ['tests/integration/evidence-run.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['fs', 'fs/*', 'node:fs', 'node:fs/*'],
+              message:
+                'Import from src/corpus/fs.ts instead — the single choke point for filesystem access, which opens the corpus read-only.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+
   // `corpus verify` must share no code with the path it checks.
   //
   // Spec correction 14 (docs/specs/m0-corpus-seed-fingerprint.md:487): reading
