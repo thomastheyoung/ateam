@@ -51,6 +51,8 @@ This separates two questions that are easy to conflate: _do I recognise this as 
 
 Open the full report. Adjudicate disputed claims against their evidence. A claim scored true blind but whose evidence does not support it becomes **false** — this is an extraction bug, and the blind pass is what surfaces it.
 
+Score each claim on its own count and its own full evidence set. One prompt can legitimately restate several preferences at once, so the same quote may appear under more than one claim — see amendment 3.
+
 ### 3. Decoy check
 
 The renderer injects **4–6 machine-perturbed decoys** — real claims, altered — excluded from the 70/15 arithmetic and scored alongside everything else. This is the only check in the protocol that tests the _reader_ rather than the extractor. Without it, criterion 6 is a self-administered exam with the answers in the room.
@@ -139,3 +141,17 @@ Both are shown in the open pass, where adjudicating a claim against the evidence
 **A note on scope.** This is a definitional change to the instrument, not a threshold change, and it is recorded here for the same reason a threshold change would be: the standing rule's protection comes from the change being visible in `git log` at a point that predates the measurement, and that protection does not distinguish between the two kinds.
 
 **Ordering.** Committed before `ateam-x7i` (the renderer that implements `--blind`) lands, and therefore before any report has been rendered blind or scored. The measurement this affects has not been taken.
+
+### Amendment 3 — a shared quote across claims is expected, not double-counting (2026-08-06)
+
+**What changed.** The open pass now states explicitly that each claim is scored on its own count and its own full evidence set, and that the same quote legitimately appearing under several claims is not evidence of double-counting. Nothing about the verdict definitions or the gate changes.
+
+**Why.** Measured on the first real extraction, three claims — `pe-code-review`, `delegate-subagent`, and `elite-architect` — draw an identical first evidence ref: "commit, have a PE agent + /elite-architect code review, collab with them on the findings". That is honest. The prompt restates three preferences in one sentence, and each claim cites it because each preference genuinely appears in it. But a scorer meeting three claims that open with the same quote can reasonably read them as one observation wearing three hats, and mark two of them false on that basis.
+
+That would be a scoring artifact, not an extraction defect, and it is expensive: at eight claims the ≥70% floor permits two falses, so a single misread of this shape can consume the entire budget. The counts are genuinely independent measurements over largely disjoint session sets — the shared prompt is one session out of 41, 41, and 27 respectively — and the remaining refs on each claim differ.
+
+**The rejected alternative, recorded so it is not re-proposed.** Suppressing a shared ref from all but one claim was considered and rejected. It would withhold a genuine piece of evidence from a claim it genuinely supports, in order to manage an impression, and it would make each claim's evidence depend on what other claims happen to be showing — breaking the per-claim independence the rest of this protocol rests on. The fix belongs in the reader's instructions, not in the extractor.
+
+**What this does not change.** The verdict definitions, the 70/15 gate, the blind pass, and the triage buckets are untouched. A claim whose evidence genuinely fails to support it is still false under bucket (a).
+
+**Ordering.** Committed before any claim has been rendered or scored. The measurement this affects has not been taken.
