@@ -57,6 +57,7 @@ const BASE_STATS: CorpusStats = {
     'duplicate-uuid': 0,
     'unexpected-depth': 1,
     'multiple-session-ids': 0,
+    'cross-file-uuid': 0,
   },
   rejectionsByField: [{ field: 'message.role', count: 2 }],
   branchStats: {
@@ -129,6 +130,7 @@ describe('admitStatsInput', () => {
       'duplicate-uuid': 0,
       'unexpected-depth': 1,
       'multiple-session-ids': 0,
+      'cross-file-uuid': 0,
     })
     expect(result.stats.rejectionsByField).toEqual([{ field: 'message.role', count: 2 }])
     expect(result.stats.unknownTypeCounts).toEqual({ 'ai-title': 12 })

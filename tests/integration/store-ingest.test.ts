@@ -774,6 +774,7 @@ describe('openStore', () => {
         'duplicate-uuid': 0,
         'unexpected-depth': 0,
         'multiple-session-ids': 0,
+        'cross-file-uuid': 0,
       },
       elapsedMs: 0,
     }

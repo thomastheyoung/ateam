@@ -56,6 +56,7 @@ const EMPTY_ANOMALY_COUNTS: ScanSummary['anomalyCounts'] = {
   'duplicate-uuid': 0,
   'unexpected-depth': 0,
   'multiple-session-ids': 0,
+  'cross-file-uuid': 0,
 }
 
 function makeSummary(overrides: Partial<ScanSummary> = {}): ScanSummary {

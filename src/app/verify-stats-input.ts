@@ -1,4 +1,13 @@
 import { z } from 'zod'
+// TYPE-ONLY, and that is the whole reason it is allowed here. Spec correction
+// 14 forbids this module importing `openStore` — a RUNTIME dependency that
+// would defeat the independence `corpus verify` exists to provide. `import
+// type` erases at compile time and adds no runtime coupling whatsoever; it
+// buys the exhaustiveness witness below, which is the only thing standing
+// between a new `AnomalyKind` and being silently stripped from every admitted
+// snapshot. `src/app/stats.ts`, this module's sibling and the producer whose
+// output it validates, imports the same type the same way.
+import type { AnomalyKind } from '../domain/index.ts'
 
 /**
  * The admission gate for `corpus verify`.
@@ -120,15 +129,29 @@ const RejectionByFieldSchema = z.looseObject({
  * the OUTPUT of. This module may not import `domain/corpus.ts`'s
  * `AnomalyKind` union to build an exhaustiveness witness the way `stats.ts`
  * does, because zod's `z.record` with a literal-union key schema needs the
- * union's members enumerated as literals regardless, and a second witness
- * duplicating `stats.ts`'s would just be a second place for the same nine
- * strings to drift out of sync. Nine strings, hand-kept in sync with
- * `src/domain/corpus.ts`'s `AnomalyKind` by a human reading both files side
- * by side — the same trust boundary as the rest of this module: verify's
- * schemas describe what the producer promises to emit, and are allowed to be
- * WRONG about a producer that changes without telling anyone, which is
- * exactly what a `schema-mismatch` anomaly on `corpus verify`'s own input
- * would mean.
+ * union's members enumerated as literals regardless.
+ *
+ * THE ARGUMENT AGAINST A SECOND WITNESS WAS WRONG, and `ateam-sns` proved it
+ * in the most expensive way available. This comment previously read: "a
+ * second witness duplicating `stats.ts`'s would just be a second place for
+ * the same nine strings to drift out of sync… hand-kept in sync by a human
+ * reading both files side by side." Adding `cross-file-uuid` to `AnomalyKind`
+ * failed `tsc` in `stats.ts` (which has a witness) and in three dense record
+ * literals — and did NOT fail here, because this list is a bare `as const`
+ * with no link to the union at all.
+ *
+ * The damage that silence does is specific and severe: `StatsBody` is a
+ * `looseObject`, but `AnomalyCountsSchema` below is a strict `z.object`,
+ * which STRIPS unknown keys. So a kind missing from this list is not merely
+ * unvalidated — it is deleted from every snapshot `corpus verify` admits.
+ * The live corpus reports `cross-file-uuid: 132`; verify would have read 0,
+ * silently, with nothing to catch it. That is the confident-wrong-number
+ * failure this file's own `cim.10` comment warns about, arriving through the
+ * one list that had no compile-time guard.
+ *
+ * Two lists is the cost of zod needing literals. Two lists WITHOUT a witness
+ * is not a simplification, it is an unenforced comment. The witness below is
+ * what makes "hand-kept in sync" true rather than aspirational.
  */
 const ANOMALY_KIND_KEYS = [
   'corrupt-line',
@@ -140,7 +163,18 @@ const ANOMALY_KIND_KEYS = [
   'duplicate-uuid',
   'unexpected-depth',
   'multiple-session-ids',
-] as const
+  'cross-file-uuid',
+] as const satisfies readonly AnomalyKind[]
+
+// The direction that matters, mirroring `stats.ts`'s witness: does every
+// `AnomalyKind` appear in the tuple above? `satisfies` alone only checks the
+// converse (every tuple member is a valid kind), which a missing kind passes.
+// A kind added to the union without being added here fails `tsc` at THIS
+// line rather than silently vanishing from admitted snapshots.
+type AllKindsCoveredHere = AnomalyKind extends (typeof ANOMALY_KIND_KEYS)[number]
+  ? true
+  : { readonly ADD_THE_MISSING_KIND_TO_ANOMALY_KIND_KEYS: never }
+void (true satisfies AllKindsCoveredHere)
 
 const AnomalyCountsSchema = z.object(
   Object.fromEntries(ANOMALY_KIND_KEYS.map((k) => [k, NonNegativeInt])) as Record<

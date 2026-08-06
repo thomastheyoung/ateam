@@ -536,6 +536,7 @@ function verifyFixtureStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
       'duplicate-uuid': 0,
       'unexpected-depth': 0,
       'multiple-session-ids': 0,
+      'cross-file-uuid': 0,
     },
     rejectionsByField: [],
     branchStats: {

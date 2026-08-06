@@ -46,6 +46,7 @@ const ZERO_STATS: CorpusStats = {
     'duplicate-uuid': 0,
     'unexpected-depth': 0,
     'multiple-session-ids': 0,
+    'cross-file-uuid': 0,
   },
   rejectionsByField: [],
   branchStats: {
@@ -103,6 +104,12 @@ function realisticStats(overrides: Partial<CorpusStats> = {}): CorpusStats {
       'duplicate-uuid': 5,
       'unexpected-depth': 0, // structurally always 0 from the store alone — cim.10
       'multiple-session-ids': 0,
+      // Nonzero on purpose: this fixture models a REAL corpus, and the live
+      // one carries 132 (ateam-sns — one file pair sharing 132 uuids). A 0
+      // here would make every renderer test that uses this fixture exercise
+      // only the zero-omitted path for this kind, which is the branch that
+      // hides it from the text output entirely.
+      'cross-file-uuid': 132,
     },
     rejectionsByField: [
       { field: 'timestamp', count: 3 },
