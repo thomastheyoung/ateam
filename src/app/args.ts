@@ -490,6 +490,59 @@ export function parseMachinePassArgs(argv: readonly string[]): MachinePassOption
   }
 }
 
+/**
+ * `label report`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment.
+ *
+ * `--label-set` is REQUIRED, same reasoning as `REVIEW_FLAG_SCHEMA`'s: a
+ * report over an implicit label set is not reproducible. `--in` is
+ * OPTIONAL — see `parseReportArgs`'s doc comment for why (the cim.43 failure
+ * mode: requiring a path be remembered across a multi-day labeling task).
+ *
+ * NO `--band` FLAG. `cli/label.ts:33-41`'s `BAND_OUT_PATH` comment already
+ * states the reason: `docs/protocols/criterion-4-band.json` is the one path
+ * `label machine-pass` writes the committed band to, and `label report` must
+ * read that EXACT path back for criterion 4's pre-commitment to mean
+ * anything. A `--band <file>` flag would let an operator point the gate at
+ * an arbitrary file — including a hand-edited one that was never committed —
+ * defeating the entire "the band's value is committed before the first hand
+ * label" property this command exists to check.
+ */
+export const REPORT_FLAG_SCHEMA = {
+  'label-set': { type: 'string' },
+  in: { type: 'string' },
+  json: { type: 'boolean' },
+} as const
+
+/**
+ * The effective, validated options `label report` runs with. `labelSetId` is
+ * branded here, at the parser — same discipline as `ReviewCliOptions`'s doc
+ * comment states for `parseReviewArgs`.
+ */
+export interface ReportCliOptions {
+  readonly labelSetId: LabelSetId
+  readonly in: string | undefined
+  readonly json: boolean
+}
+
+/**
+ * Parses and validates `label report` arguments.
+ *
+ * ALL validation happens here, before `src/cli/label-report.ts` reads the
+ * committed band, opens a store, or shells out to git — same discipline as
+ * every other `parse*Args` function in this file.
+ */
+export function parseReportArgs(argv: readonly string[]): ReportCliOptions {
+  const { values } = runParseArgs(argv, REPORT_FLAG_SCHEMA)
+
+  const labelSetId = asLabelSetId(parsePositiveIntFlag('label-set', values['label-set']))
+
+  return {
+    labelSetId,
+    in: values.in,
+    json: values.json ?? false,
+  }
+}
+
 const DEFAULT_DB_PATH = 'data/ateam.db'
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[]
 

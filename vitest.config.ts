@@ -126,6 +126,18 @@ export default defineConfig({
         // is the wrong bar for code whose bug is a plausible wrong band, not
         // a crash.
         'src/app/machine-pass.ts': { lines: 90, branches: 85, functions: 90 },
+        // `label report`'s decision layer (ateam-cim.46/ateam-cim.45): the
+        // four checks that enforce criterion 4's pre-commitment, plus the
+        // exit-code mapping and text/JSON rendering. Same "plausible wrong
+        // answer, not a crash" argument as machine-pass.ts above — a wrong
+        // verdict here either lets a violated pre-commitment read as clean or
+        // fails a genuinely honored one, and neither throws on its own.
+        // Measured directly against this codebase before arming: 98.18/96.77/
+        // 100/99.02 (stmts/branch/func/lines). The one uncovered branch
+        // (checkArithmeticDrift's `band.p !== recomputed.p`) is UNREACHABLE
+        // by construction — see that function's own doc comment — so 90/85/90
+        // leaves headroom rather than chasing a branch no input can drive.
+        'src/app/report.ts': { lines: 90, branches: 85, functions: 90 },
         // The subprocess choke point is deliberately NOT armed above the 70%
         // floor, and the silence would otherwise read as an oversight. It sits
         // in the same position as `corpus/fs.ts`: a thin wrapper over a Node

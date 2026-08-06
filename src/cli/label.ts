@@ -20,7 +20,13 @@ import {
   parseReviewArgs,
   parseSampleArgs,
 } from '../app/args.ts'
-import { UsageError, machinePassUsage, reviewUsage, sampleUsage } from '../app/usage.ts'
+import {
+  UsageError,
+  machinePassUsage,
+  reportUsage,
+  reviewUsage,
+  sampleUsage,
+} from '../app/usage.ts'
 import { runSampleDraw, serializeSampleMeta } from '../app/sample.ts'
 import { promptSha256 } from '../corpus/text.ts'
 import { runReviewSession } from '../app/review.ts'
@@ -29,6 +35,7 @@ import { createClassifierFor } from '../llm/runner.ts'
 import { runCommand } from '../llm/subprocess.ts'
 import { writeArtifactFile } from './artifact.ts'
 import { createTtyReviewInput } from './review-tty.ts'
+import { runLabelReportCli } from './label-report.ts'
 
 /**
  * Where the COMMITTED criterion-4 band lands. Not a flag, unlike `--out`:
@@ -43,9 +50,14 @@ const BAND_OUT_PATH = 'docs/protocols/criterion-4-band.json'
 
 export async function runLabel(argv: readonly string[]): Promise<number> {
   const [subcommand, ...rest] = argv
-  if (subcommand !== 'sample' && subcommand !== 'review' && subcommand !== 'machine-pass') {
+  if (
+    subcommand !== 'sample' &&
+    subcommand !== 'review' &&
+    subcommand !== 'machine-pass' &&
+    subcommand !== 'report'
+  ) {
     throw new UsageError(
-      `usage: ateam label <sample|review|machine-pass> ...\n\n${sampleUsage()}\n\n${reviewUsage()}\n\n${machinePassUsage()}`,
+      `usage: ateam label <sample|review|machine-pass|report> ...\n\n${sampleUsage()}\n\n${reviewUsage()}\n\n${machinePassUsage()}\n\n${reportUsage()}`,
     )
   }
 
@@ -58,6 +70,10 @@ export async function runLabel(argv: readonly string[]): Promise<number> {
 
   if (subcommand === 'machine-pass') {
     return runLabelMachinePass(cleanArgv, dbPath, logger)
+  }
+
+  if (subcommand === 'report') {
+    return runLabelReportCli(cleanArgv, dbPath, logger)
   }
 
   const options = parseSampleArgs(cleanArgv) // throws UsageError before any store opens

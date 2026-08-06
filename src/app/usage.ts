@@ -29,6 +29,7 @@ export function usageText(): string {
     '  label sample --n <count> --seed <int> --out <file> [--strategy <uniform|stratified>] [--no-store]',
     '  label review --label-set <id>',
     '  label machine-pass --in <file> --label-set <id> --model <name> [--transport <t>] [--out <file>] [--dry-run]',
+    '  label report --label-set <id> [--in <file>] [--json]',
   ].join('\n')
 }
 
@@ -129,5 +130,26 @@ export function machinePassUsage(): string {
     '  --transport     claude-cli (default), codex-cli, or anthropic-api.',
     '  --out           Path to write the full run record. Defaults to data/labels/machine-run.json.',
     '  --dry-run       Print item count and estimated cost; make zero classifier calls.',
+  ].join('\n')
+}
+
+/**
+ * `label report` usage.
+ *
+ * `--label-set` is required, `--in` is optional — see `parseReportArgs`'s doc
+ * comment (`app/args.ts`) for why. No `--band` flag: the band path stays
+ * pinned to `docs/protocols/criterion-4-band.json` — see
+ * `REPORT_FLAG_SCHEMA`'s doc comment for why a flag here would defeat the
+ * whole point of the gate.
+ */
+export function reportUsage(): string {
+  return [
+    'usage: ateam label report --label-set <id> [--in <file>] [--json]',
+    '',
+    '  --label-set   Id of the label set to report on. Required, positive integer.',
+    '  --in          Path to the sample artifact this label set was drawn from. Optional —',
+    '                when omitted, the committed sampleSha256 cannot be verified and the',
+    '                sample-identity check reports indeterminate (exit 3), never a silent skip.',
+    '  --json        Emit machine-readable JSON instead of a human-readable report.',
   ].join('\n')
 }

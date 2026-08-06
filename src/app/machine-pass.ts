@@ -1,5 +1,12 @@
+import { z } from 'zod'
 import { promptSha256 } from '../corpus/text.ts'
-import type { Label, LabelSetId, PromptBatch, SampleStrategy } from '../domain/index.ts'
+import {
+  asLabelSetId,
+  type Label,
+  type LabelSetId,
+  type PromptBatch,
+  type SampleStrategy,
+} from '../domain/index.ts'
 import { FatalError } from '../domain/index.ts'
 import type { Logger } from '../domain/logging.ts'
 import {
@@ -171,6 +178,125 @@ export interface MachineRunProvenance {
   readonly runAt: string
 }
 
+/**
+ * Zod shape for `RunnerReport`, nested inside `MachineRunProvenance`. Kept
+ * private — `RunnerReport` itself is `llm/runner.ts`'s type, and this schema
+ * exists only to validate OUR serialized bytes against it, not to become a
+ * second source of truth for the interface's shape (see that module's own
+ * doc comment on `modelCanonical`/`costUsd` being nullable by design, which
+ * `.nullable()` below mirrors exactly).
+ */
+const runnerReportSchema = z.object({
+  runnerId: z.string(),
+  transport: z.enum(['claude-cli', 'codex-cli', 'anthropic-api']),
+  modelRequested: z.string(),
+  modelCanonical: z.string().nullable(),
+  usage: z.object({
+    input: z.number(),
+    output: z.number(),
+    cacheCreation: z.number(),
+    cacheRead: z.number(),
+  }),
+  costUsd: z.number().nullable(),
+})
+
+/**
+ * Zod shape for `FeedbackRateBandRecord` — the parser's half of the
+ * serializeSample/parseSampleArtifact precedent (`label/sample.ts`), applied
+ * here instead of there because round-trip is one module's responsibility
+ * and this record is `machine-pass.ts`'s own output (see this file's doc
+ * comment: "PARSER LIVES IN app/machine-pass.ts, next to the serializer").
+ *
+ * `schemaVersion: z.literal(1)` rather than `z.number()` — there is exactly
+ * one schema version this codebase has ever written, and a literal makes a
+ * future v2 record fail this parser LOUDLY (a Zod issue naming the field)
+ * instead of silently parsing under assumptions v2 never promised to keep.
+ *
+ * `p`/`sigma`/`lower`/`upper` are constrained to what `computeFeedbackRateBand`
+ * (`label/agreement.ts:58-68`) can actually produce: `p` in `[0, 1]` (that
+ * function throws outside that range). `z.number()` alone already excludes
+ * NaN and ±Infinity in zod v4 (an explicit `.finite()` is a documented no-op
+ * on this version) — a hand-edited band with either would fail here, which is
+ * what `report.ts`'s Check 2 needs: real numbers to compare against, never
+ * values that make every `===` false by construction.
+ */
+const feedbackRateBandRecordSchema = z.object({
+  schemaVersion: z.literal(1),
+  band: z.object({
+    p: z.number().min(0).max(1),
+    sigma: z.number(),
+    lower: z.number(),
+    upper: z.number(),
+  }),
+  provenance: z.object({
+    n: z.number(),
+    classifiedCount: z.number(),
+    seed: z.number(),
+    strategy: z.enum(['uniform', 'stratified']),
+    runner: runnerReportSchema,
+    promptHash: z.string(),
+    labelSetId: z.number(),
+    sampleSha256: z.string(),
+    runAt: z.string(),
+  }),
+})
+
+/**
+ * Parses a committed `docs/protocols/criterion-4-band.json` back into a
+ * `FeedbackRateBandRecord` — the read half `runMachinePass`'s serializer
+ * (`bandJson` on `LiveResult`) never got, until `label report` (ateam-cim.46)
+ * needed one.
+ *
+ * ZOD, not the hand-rolled `typeof`-chain style `parseSampleArtifact` uses
+ * (`label/sample.ts:263`): `errors.ts:26` names Zod canonical for OUR bytes,
+ * and unlike a flat sample artifact, this record is THREE LEVELS deep with a
+ * nested `RunnerReport` — `record.provenance.runner.usage.input`. A hand-rolled
+ * parser at that depth is exactly the shape that grows a silent gap (a forgotten
+ * nested field falls through as `any`) that Zod's `.parse()` closes structurally.
+ *
+ * TRANSLATES `ZodError` -> `FatalError('our-schema-violation')`, ALWAYS. A raw
+ * `ZodError` must never escape this function: it is not one of this codebase's
+ * error types, `cli/main`'s top-level handler does not know how to print it,
+ * and letting it leak would mean this module's own error-handling discipline
+ * (`FatalError` for broken invariants in OUR data) stops at its own boundary.
+ * The translated message NAMES EVERY ISSUE'S PATH (`issue.path.join('.')`), so
+ * "provenance.runner.usage.input: expected number, got string" is something an
+ * operator can `grep` the band file for, rather than a bare "invalid shape".
+ *
+ * `labelSetId` is BRANDED HERE via `asLabelSetId`, after Zod has already
+ * proven it is a `number` — same discipline as `parseReviewArgs`
+ * (`app/args.ts:348-354`): the brand is an assertion, not a validation, and it
+ * must sit at the boundary that already did the validation justifying it.
+ */
+export function parseFeedbackRateBandRecord(raw: string): FeedbackRateBandRecord {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (cause) {
+    throw new FatalError('our-schema-violation', 'criterion-4 band record is not valid JSON', {
+      cause,
+    })
+  }
+
+  const result = feedbackRateBandRecordSchema.safeParse(parsed)
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ')
+    throw new FatalError(
+      'our-schema-violation',
+      `criterion-4 band record failed schema validation — ${issues}`,
+    )
+  }
+
+  const { schemaVersion, band, provenance } = result.data
+  return {
+    schemaVersion,
+    band,
+    provenance: { ...provenance, labelSetId: asLabelSetId(provenance.labelSetId) },
+  }
+}
+
 /** Measured on this machine (ateam-cim.41's wave-2 comment): `--system-prompt` replaces Claude Code's own ~8k-token harness prompt, cutting the per-item cost roughly in half from the first, unmeasured estimate. */
 const MEASURED_COST_PER_ITEM_USD = 0.0076
 
@@ -205,8 +331,8 @@ function defaultRunnerReport(
 
 /**
  * Cross-checks the parsed sample artifact's `(promptUuid, promptSha256)`
- * pairs against `labels.sampleItems(labelSetId)` and builds the `PromptBatch`
- * the classifier will see.
+ * pairs against `labels.sampleItems(labelSetId)` and returns the
+ * `promptUuid -> promptSha256` map the two sides agreed on.
  *
  * MANDATORY, not defensive polish. The artifact carries no label-set id
  * (`runSampleDraw` omits `spec.id`, `app/sample.ts:59-65`;
@@ -220,16 +346,25 @@ function defaultRunnerReport(
  * `verifyHashesOrFail` (`agreement.ts:206-225`), which hard-fails on the
  * identical shape of drift one layer up (a label row disagreeing with its
  * frozen `label_items` row).
+ *
+ * EXPORTED so `app/report.ts`'s Check 3 (ateam-cim.46's `--in` cross-check)
+ * reuses this EXACT logic rather than a second copy — a second
+ * implementation of "does --in agree with --label-set" is a second place for
+ * the two to silently drift apart, the identical failure mode this function's
+ * own doc comment already warns against one layer up (`labels.sampleItems`
+ * vs the parsed artifact "agreeing by luck, not by construction"). Named
+ * `crossCheckSampleAgainstStore`, not `crossCheckAndBuildBatch`, because this
+ * half returns only the verified map — `crossCheckAndBuildBatch` below is now
+ * a thin wrapper that also builds the `PromptBatch`, a machine-pass-only
+ * concern `report.ts` has no use for.
  */
-function crossCheckAndBuildBatch(
-  sourcePath: string,
+export function crossCheckSampleAgainstStore(
   parsedItems: readonly {
     readonly promptUuid: string
-    readonly text: string
     readonly promptSha256: string
   }[],
   frozenItems: readonly { readonly promptUuid: string; readonly promptSha256: string }[],
-): { readonly batch: PromptBatch; readonly hashByPromptUuid: ReadonlyMap<string, string> } {
+): ReadonlyMap<string, string> {
   const frozenByUuid = new Map(frozenItems.map((item) => [item.promptUuid, item.promptSha256]))
 
   if (frozenByUuid.size !== frozenItems.length) {
@@ -265,12 +400,31 @@ function crossCheckAndBuildBatch(
     }
   }
 
+  return frozenByUuid
+}
+
+/**
+ * Thin wrapper over `crossCheckSampleAgainstStore` that also builds the
+ * `PromptBatch` the classifier will see — the machine-pass-only half of what
+ * used to be one function. See that function's doc comment for the check
+ * itself and why it is shared rather than duplicated.
+ */
+function crossCheckAndBuildBatch(
+  sourcePath: string,
+  parsedItems: readonly {
+    readonly promptUuid: string
+    readonly text: string
+    readonly promptSha256: string
+  }[],
+  frozenItems: readonly { readonly promptUuid: string; readonly promptSha256: string }[],
+): { readonly batch: PromptBatch; readonly hashByPromptUuid: ReadonlyMap<string, string> } {
+  const hashByPromptUuid = crossCheckSampleAgainstStore(parsedItems, frozenItems)
   return {
     batch: {
       sourcePath,
       items: parsedItems.map((item) => ({ id: item.promptUuid, text: item.text })),
     },
-    hashByPromptUuid: frozenByUuid,
+    hashByPromptUuid,
   }
 }
 

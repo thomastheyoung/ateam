@@ -24,6 +24,7 @@ import type {
 } from '../../src/llm/types.ts'
 import type { RunnerReport } from '../../src/llm/runner.ts'
 import {
+  parseFeedbackRateBandRecord,
   runMachinePass,
   type FeedbackRateBandRecord,
   type MachinePassOptions,
@@ -866,5 +867,184 @@ describe('runMachinePass — now() is injected for deterministic runAt', () => {
 
     const parsed = JSON.parse(result.bandJson) as FeedbackRateBandRecord
     expect(parsed.provenance.runAt).toBe('2020-01-01T00:00:00.000Z')
+  })
+})
+
+/**
+ * `parseFeedbackRateBandRecord` — the read half of what `runMachinePass`
+ * writes. Round-trips a REAL `bandJson` produced by `runMachinePass` itself
+ * (with a stub classifier, per this suite's house idiom), rather than a
+ * hand-built literal, so the parser is tested against exactly what the
+ * serializer actually emits — a hand-built fixture could silently drift from
+ * the real shape and let both sides agree by construction.
+ */
+describe('parseFeedbackRateBandRecord — round-trips runMachinePass output', () => {
+  async function liveBandJson(): Promise<string> {
+    const items = sampleItems(5)
+    const bytes = artifactBytes(items)
+    const labels = fakeLabels(items)
+    const { classifier } = fakeClassifier({
+      labelsFor: (batch) =>
+        batch.items.slice(0, 2).map((item) => ({
+          promptUuid: asRecordUuid(item.id),
+          isFeedback: true,
+          tier: 'judged',
+          crossProject: false,
+          dimension: 'output',
+          polarity: 'negative',
+          confidence: 0.9,
+        })),
+      runnerReport: {
+        runnerId: 'classifier-bulk',
+        transport: 'claude-cli',
+        modelRequested: 'claude-haiku-4-5',
+        modelCanonical: 'claude-haiku-4-5-20260101',
+        usage: { input: 100, output: 20, cacheCreation: 0, cacheRead: 0 },
+        costUsd: 0.05,
+      },
+    })
+
+    const result = await runMachinePass(
+      { classifier, labels, logger: LOGGER, now: () => '2026-01-01T00:00:00.000Z' },
+      baseOptions({ sampleBytes: bytes }),
+    )
+    if (result.mode !== 'live') throw new Error('unreachable')
+    return result.bandJson
+  }
+
+  it('parses a real bandJson back into a structurally-equal record, with labelSetId branded', async () => {
+    const bandJson = await liveBandJson()
+    const parsed = parseFeedbackRateBandRecord(bandJson)
+    const rawParsed = JSON.parse(bandJson) as FeedbackRateBandRecord
+
+    expect(parsed.schemaVersion).toBe(1)
+    expect(parsed.band).toEqual(rawParsed.band)
+    expect(parsed.provenance.labelSetId).toBe(LABEL_SET_ID)
+    expect(parsed.provenance.sampleSha256).toBe(rawParsed.provenance.sampleSha256)
+    expect(parsed.provenance.runner.modelCanonical).toBe('claude-haiku-4-5-20260101')
+    expect(parsed.provenance.runner.costUsd).toBe(0.05)
+  })
+
+  it('throws FatalError("our-schema-violation") on invalid JSON', () => {
+    expect(() => parseFeedbackRateBandRecord('{not json')).toThrow(FatalError)
+    try {
+      parseFeedbackRateBandRecord('{not json')
+      throw new Error('unreachable')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FatalError)
+      expect((error as FatalError).code).toBe('our-schema-violation')
+    }
+  })
+
+  /**
+   * Seven+ malformed shapes, each asserting BOTH the FatalError code AND an
+   * issue path in the message — per this task's requirement that every
+   * assertion names the mutation it kills (bd memories on tests that cannot
+   * fail). A bare `.toThrow(FatalError)` alone cannot distinguish "rejected
+   * for the right reason" from "rejected for any reason", so each case names
+   * the specific field a mutant could corrupt.
+   */
+  const validBase = {
+    schemaVersion: 1,
+    band: { p: 0.2, sigma: 0.01, lower: 0.17, upper: 0.23 },
+    provenance: {
+      n: 5,
+      classifiedCount: 5,
+      seed: 1,
+      strategy: 'uniform',
+      runner: {
+        runnerId: 'classifier-bulk',
+        transport: 'claude-cli',
+        modelRequested: 'm',
+        modelCanonical: null,
+        usage: { input: 0, output: 0, cacheCreation: 0, cacheRead: 0 },
+        costUsd: null,
+      },
+      promptHash: 'x',
+      labelSetId: 1,
+      sampleSha256: 'y',
+      runAt: '2026-01-01T00:00:00.000Z',
+    },
+  }
+
+  function expectSchemaViolation(raw: unknown, expectedPathFragment: string): void {
+    try {
+      parseFeedbackRateBandRecord(JSON.stringify(raw))
+      throw new Error(`unreachable: expected a FatalError for ${expectedPathFragment}`)
+    } catch (error) {
+      expect(error).toBeInstanceOf(FatalError)
+      const fatal = error as FatalError
+      expect(fatal.code).toBe('our-schema-violation')
+      expect(fatal.message).toContain(expectedPathFragment)
+    }
+  }
+
+  it('rejects schemaVersion !== 1 (mutant: version bump silently accepted)', () => {
+    expectSchemaViolation({ ...validBase, schemaVersion: 2 }, 'schemaVersion')
+  })
+
+  it('rejects band.p outside [0, 1] (mutant: bound check dropped)', () => {
+    expectSchemaViolation({ ...validBase, band: { ...validBase.band, p: 1.5 } }, 'band.p')
+  })
+
+  it('rejects band.sigma as a string (mutant: type check dropped)', () => {
+    expectSchemaViolation(
+      { ...validBase, band: { ...validBase.band, sigma: 'not-a-number' } },
+      'band.sigma',
+    )
+  })
+
+  it('rejects a missing band.upper entirely (mutant: field silently optional)', () => {
+    const rest = { p: validBase.band.p, sigma: validBase.band.sigma, lower: validBase.band.lower }
+    expectSchemaViolation({ ...validBase, band: rest }, 'band.upper')
+  })
+
+  it('rejects provenance.strategy outside the enum (mutant: enum widened to string)', () => {
+    expectSchemaViolation(
+      { ...validBase, provenance: { ...validBase.provenance, strategy: 'random' } },
+      'provenance.strategy',
+    )
+  })
+
+  it('rejects provenance.runner.transport outside the enum (mutant: nested enum widened)', () => {
+    expectSchemaViolation(
+      {
+        ...validBase,
+        provenance: {
+          ...validBase.provenance,
+          runner: { ...validBase.provenance.runner, transport: 'ssh' },
+        },
+      },
+      'provenance.runner.transport',
+    )
+  })
+
+  it('rejects provenance.runner.usage.input as a string (mutant: nested numeric field unchecked, three levels deep)', () => {
+    expectSchemaViolation(
+      {
+        ...validBase,
+        provenance: {
+          ...validBase.provenance,
+          runner: {
+            ...validBase.provenance.runner,
+            usage: { ...validBase.provenance.runner.usage, input: 'lots' },
+          },
+        },
+      },
+      'provenance.runner.usage.input',
+    )
+  })
+
+  it('rejects provenance.labelSetId as a string (mutant: brand applied without validating the underlying type)', () => {
+    expectSchemaViolation(
+      { ...validBase, provenance: { ...validBase.provenance, labelSetId: 'one' } },
+      'provenance.labelSetId',
+    )
+  })
+
+  it('accepts modelCanonical/costUsd as null (the honest "not told" case, never rejected as missing)', () => {
+    const parsed = parseFeedbackRateBandRecord(JSON.stringify(validBase))
+    expect(parsed.provenance.runner.modelCanonical).toBeNull()
+    expect(parsed.provenance.runner.costUsd).toBeNull()
   })
 })
