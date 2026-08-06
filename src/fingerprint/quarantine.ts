@@ -52,6 +52,24 @@ export interface KeptSpan {
   readonly end: number
 }
 
+/**
+ * A half-open range `[start, end)` to be EXCLUDED from matching — the input
+ * side of `invertRanges`, and the exact opposite of `KeptSpan` in meaning.
+ *
+ * Structurally identical to `KeptSpan`, and named separately anyway — purely
+ * so a signature reads `excluded: readonly ExcludedRange[]` rather than
+ * `readonly { readonly start: number; readonly end: number }[]`. It documents
+ * which direction of meaning a parameter wants; it does NOT prevent passing
+ * the wrong one. TypeScript's structural typing makes the two freely
+ * interchangeable, and no reader-facing convention changes that. The check
+ * that actually catches a kept/excluded swap is a test pinning the returned
+ * ranges against the text they name — see `quarantinedRanges`' tests.
+ */
+export interface ExcludedRange {
+  readonly start: number
+  readonly end: number
+}
+
 /** A line matches a fence delimiter if its content, ignoring leading whitespace, starts with ``` . */
 const FENCE_PREFIX = /^\s*```/
 
@@ -150,8 +168,23 @@ function indexLines(text: string): IndexedLine[] {
  * that overlapping rules (a marker line inside an unclosed fence, say) can
  * only ever widen an exclusion, never leave a gap in one — which is what the
  * false-negative-only contract requires.
+ *
+ * EXPORTED FOR COMPOSITION, and this is the reason it is public at all. The
+ * extractor needs quarantine's exclusions UNIONED with `boilerplate.ts`'s
+ * detected spans and inverted ONCE, which is the call `invertRanges`' own doc
+ * comment below describes. That call needs the raw EXCLUDED ranges as input.
+ * `userAuthoredSpans` cannot supply them: it returns the already-INVERTED kept
+ * spans, so a caller holding only that has three ways to compose and all three
+ * are wrong — re-derive these rules in the extractor, intersect two separately
+ * inverted lists (what the composition ruling exists to prevent), or invert
+ * `userAuthoredSpans` back into ranges by hand. Each re-implements the
+ * interval arithmetic that produced this module's duplicated-characters bug
+ * once already. One export removes the choice.
+ *
+ * `userAuthoredSpans` remains the single-prompt convenience path for callers
+ * with nothing to union.
  */
-function quarantinedRanges(text: string): { start: number; end: number }[] {
+export function quarantinedRanges(text: string): readonly ExcludedRange[] {
   const lines = indexLines(text)
   const ranges: { start: number; end: number }[] = []
 
@@ -284,7 +317,7 @@ export function userAuthoredSpans(text: string): readonly KeptSpan[] {
  */
 export function invertRanges(
   text: string,
-  excluded: readonly { readonly start: number; readonly end: number }[],
+  excluded: readonly ExcludedRange[],
 ): readonly KeptSpan[] {
   const merged = mergeRanges(excluded)
   if (merged.length === 0) return text.length > 0 ? [{ start: 0, end: text.length }] : []

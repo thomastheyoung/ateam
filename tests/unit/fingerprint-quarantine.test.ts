@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { invertRanges, userAuthoredSpans, type KeptSpan } from '../../src/fingerprint/quarantine.ts'
+import { detectBoilerplate } from '../../src/fingerprint/boilerplate.ts'
+import {
+  invertRanges,
+  quarantinedRanges,
+  userAuthoredSpans,
+  type KeptSpan,
+} from '../../src/fingerprint/quarantine.ts'
 
 /**
  * `userAuthoredSpans` is the module H2's evidence-quote integrity rests on:
@@ -464,5 +470,128 @@ describe('invertRanges — the shared composition primitive', () => {
 
   it('C1 — empty excluded-range input on non-empty text returns the whole text (regression guard, not new behavior)', () => {
     expect(invertRanges('abc', [])).toEqual([{ start: 0, end: 3 }])
+  })
+})
+
+/**
+ * `quarantinedRanges` is exported for exactly one reason — to be unioned with
+ * `boilerplate.ts`'s spans through a SINGLE `invertRanges` call — so these
+ * tests exercise that composition rather than the function alone. A test that
+ * only asserted `quarantinedRanges` returns plausible ranges would pass just
+ * as well if the export were reverted to private and the extractor went back
+ * to re-deriving interval math, which is the outcome the export exists to
+ * prevent.
+ *
+ * The killing property throughout: the union must exclude strictly MORE than
+ * either producer alone. An implementation that drops one input, or that
+ * intersects two independently-inverted kept-span lists instead of unioning
+ * the exclusions, produces a kept set that is too LARGE — and a too-large kept
+ * set is what lets a pasted block be quoted as the user's own words.
+ */
+describe('quarantinedRanges — the composition seam (ateam-cim.57)', () => {
+  it('returns the EXCLUDED regions — pinned to the text they name, not to their own inverse', () => {
+    const text = 'mine\n```\npasted\n```\nalso mine'
+
+    // Pinned against the SLICES, not merely the offsets. An earlier version of
+    // this test asserted `invertRanges(text, quarantinedRanges(text))` equals
+    // `userAuthoredSpans(text)` — but `userAuthoredSpans` IS that expression
+    // (see its one-line body), so the assertion was `f(g(x)) === f(g(x))` and
+    // both sides moved together under every mutation. A mutant returning KEPT
+    // spans from `quarantinedRanges` passed it. Asserting the text each range
+    // names is what distinguishes the two directions: under that mutant these
+    // slices read 'mine\n' and '\nalso mine' instead of the fence block.
+    expect(quarantinedRanges(text).map((r) => text.slice(r.start, r.end))).toEqual([
+      '```\npasted\n```',
+    ])
+
+    // And the complement, asserted the same way rather than through the
+    // function under test.
+    expect(userAuthoredSpans(text).map((s) => text.slice(s.start, s.end))).toEqual([
+      'mine\n',
+      '\nalso mine',
+    ])
+  })
+
+  it('unions with boilerplate spans through ONE invertRanges call, excluding more than either alone', () => {
+    // A pasted instruction line repeated across 5 distinct prompts (boilerplate's
+    // threshold), sitting in a prompt that ALSO contains a fenced block. Neither
+    // detector sees the other's region: boilerplate works line-wise across the
+    // corpus, quarantine works structurally within one text.
+    const repeated = 'Before each commit, PE code reviews the diff.'
+    const target = `${repeated}\nmy own words here\n\`\`\`\npasted transcript\n\`\`\`\ntrailing words`
+    const corpus = [
+      { id: 'a', text: target },
+      { id: 'b', text: `${repeated}\ndifferent task one` },
+      { id: 'c', text: `${repeated}\ndifferent task two` },
+      { id: 'd', text: `${repeated}\ndifferent task three` },
+      { id: 'e', text: `${repeated}\ndifferent task four` },
+    ]
+
+    const boilerplate = detectBoilerplate(corpus).find((r) => r.id === 'a')
+    expect(boilerplate).toBeDefined()
+    expect(boilerplate!.spans.length).toBeGreaterThan(0)
+
+    const quarantine = quarantinedRanges(target)
+    expect(quarantine.length).toBeGreaterThan(0)
+
+    // THE composition the export exists for: one union, one inversion. Spread
+    // the asserted-defined value, never `boilerplate?.spans ?? []` — that
+    // substitutes an empty array on a miss and silently composes HALF a union,
+    // which is the failure this test exists to detect.
+    const composed = invertRanges(target, [...boilerplate!.spans, ...quarantine])
+
+    const keptText = composed.map((s) => target.slice(s.start, s.end)).join('')
+    const quarantineOnly = userAuthoredSpans(target)
+      .map((s) => target.slice(s.start, s.end))
+      .join('')
+
+    // Excludes more than quarantine alone. DIRECTIONAL: it catches dropping
+    // the boilerplate half (verified — fails with 79 vs 79), but NOT dropping
+    // the quarantine half, since boilerplate alone removes more characters
+    // here than quarantine does. The `not.toContain` pair below is what makes
+    // the test complete in both directions.
+    expect(keptText.length).toBeLessThan(quarantineOnly.length)
+    // Neither the pasted macro nor the fenced transcript survives — the second
+    // of these is what fails if the quarantine half is dropped.
+    expect(keptText).not.toContain(repeated)
+    expect(keptText).not.toContain('pasted transcript')
+    // The user's own words, on both sides of the fence, do survive.
+    expect(keptText).toContain('my own words here')
+    expect(keptText).toContain('trailing words')
+  })
+
+  it('composed spans concatenate to the kept text exactly, with no duplicated characters', () => {
+    // The contract `report --verify-refs` depends on. NOT asserted via
+    // `text.includes(text.slice(span.start, span.end))` — that check cannot
+    // fail for ANY pair of numbers, because `String.prototype.slice` clamps
+    // both arguments instead of throwing, so it returns a real substring (or
+    // '') whatever it is given. `invertRanges`' own doc comment warns about
+    // exactly this silent clamp; asserting through it reproduces the trap the
+    // module documents.
+    //
+    // What does catch a bad composition: the concatenation pinned to a literal
+    // (kills an in-bounds offset shift), and pairwise non-overlap (kills the
+    // mergeRanges duplication bug, whose signature was overlapping spans whose
+    // slices repeat characters the original contains once).
+    const text = 'alpha\n```\nbeta\n```\ngamma delta'
+    const composed = invertRanges(text, [...quarantinedRanges(text), { start: 0, end: 3 }])
+
+    expect(composed.map((s) => text.slice(s.start, s.end)).join('')).toBe('ha\n\ngamma delta')
+
+    let previousEnd = 0
+    for (const span of composed) {
+      expect(span.start).toBeGreaterThanOrEqual(previousEnd)
+      expect(span.end).toBeLessThanOrEqual(text.length)
+      expect(span.start).toBeLessThan(span.end)
+      previousEnd = span.end
+    }
+  })
+
+  it('a text with no quarantinable structure yields no excluded ranges', () => {
+    // The zero case only. It does NOT guard against an always-[] implementation
+    // — the non-empty assertions in the tests above do that. Nor can it
+    // distinguish a missing rule: drop rule 3 entirely and this still passes.
+    // Cheap and correct, credited no further than that.
+    expect(quarantinedRanges('just plain prose, nothing pasted')).toEqual([])
   })
 })
