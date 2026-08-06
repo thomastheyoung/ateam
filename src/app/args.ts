@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { DEFAULT_CONCURRENCY, type ScanOptions } from '../domain/corpus.ts'
 import { asLabelSetId, type LabelSetId } from '../domain/ids.ts'
@@ -61,6 +61,7 @@ export const SCAN_FLAG_SCHEMA = {
   since: { type: 'string' },
   full: { type: 'boolean' },
   concurrency: { type: 'string' },
+  manifest: { type: 'string' },
 } as const
 
 /** `corpus stats`'s own flag schema — see `SCAN_FLAG_SCHEMA`'s doc comment. */
@@ -115,7 +116,12 @@ export interface VerifyOptions {
 export function parseVerifyArgs(argv: readonly string[]): VerifyOptions {
   const { values } = runParseArgs(argv, VERIFY_FLAG_SCHEMA)
 
-  const root = values.source ?? join(homedir(), '.claude', 'projects')
+  // Resolved to absolute for the same reason `parseScanArgs` does it, and it
+  // must stay in step with that one: verify's independent walk reconciles its
+  // own file counts against a scan's, and the two roots have to denote the
+  // same directory in the same form or check 7 could diverge over nothing more
+  // than how the flag was typed.
+  const root = resolve(values.source ?? join(homedir(), '.claude', 'projects'))
 
   return {
     root,
@@ -126,7 +132,30 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyOptions {
 }
 
 /**
- * Parses and validates `corpus scan` arguments into effective `ScanOptions`.
+ * `parseScanArgs`'s result: the options `scanCorpus` consumes, plus the
+ * manifest path the CLI must still load.
+ *
+ * `manifestPath` is deliberately NOT folded into `options`. `ScanOptions`
+ * carries a resolved `ReadonlySet<string>` — the pinned paths themselves — so
+ * that `scanCorpus` cannot be handed a filename it would have to read, which
+ * would put filesystem access back inside the generator that the two-zone
+ * strategy keeps it out of.
+ */
+export interface ScanArgs {
+  readonly options: ScanOptions
+  readonly manifestPath?: string
+}
+
+/**
+ * Parses and validates `corpus scan` arguments into effective `ScanOptions`,
+ * plus the `--manifest` PATH if one was given.
+ *
+ * The manifest's CONTENTS are not read here, and that split is the same
+ * boundary `--source` observes: this module validates what argv alone can
+ * settle, before any I/O. Reading the file belongs to `src/cli/corpus.ts`,
+ * which can reach `corpus/fs.ts` — `node:fs` is barred here. So a malformed
+ * flag is exit 2 ("you invoked this wrongly") while an unreadable manifest is
+ * exit 1 ("it ran and failed"), which is the distinction exit 2 exists for.
  *
  * `--source` defaults to `~/.claude/projects` but is NOT checked for
  * existence here — that would require `node:fs`, which is blocked outside
@@ -138,10 +167,19 @@ export function parseVerifyArgs(argv: readonly string[]): VerifyOptions {
  * "it ran and failed". Distinguishing those is the entire reason exit 2
  * exists (`domain/errors.ts:66-72`).
  */
-export function parseScanArgs(argv: readonly string[]): ScanOptions {
+export function parseScanArgs(argv: readonly string[]): ScanArgs {
   const { values } = runParseArgs(argv, SCAN_FLAG_SCHEMA)
 
-  const root = values.source ?? join(homedir(), '.claude', 'projects')
+  // RESOLVED TO ABSOLUTE, always. `walkCorpus` builds every `CorpusFile.path`
+  // by joining onto this root, so a relative `--source` yields relative file
+  // paths. `--manifest` entries are required to be absolute, so with a
+  // relative root the two sides can never match and the scan reports
+  // "N seen, 0 parsed" at exit 0 — byte-identical on rescan, i.e. a pinned
+  // scan that silently pinned nothing reads exactly like determinism over an
+  // empty corpus. Resolving here makes the comparison well-defined however
+  // the flag was typed, and keeps `corpus verify`'s independent walk on the
+  // same footing as the scan it reconciles against.
+  const root = resolve(values.source ?? join(homedir(), '.claude', 'projects'))
 
   // Duplicated with normalize.ts's `shouldParse` deliberately: the
   // generator's `invariant` stays as the backstop for non-CLI callers (a
@@ -173,10 +211,13 @@ export function parseScanArgs(argv: readonly string[]): ScanOptions {
   // spread is what actually omits the key when `since` was not given, rather
   // than setting it to `undefined`.
   return {
-    root,
-    parseSubagents: values.full ?? false,
-    concurrency,
-    ...(values.since !== undefined ? { since: values.since } : {}),
+    options: {
+      root,
+      parseSubagents: values.full ?? false,
+      concurrency,
+      ...(values.since !== undefined ? { since: values.since } : {}),
+    },
+    ...(values.manifest !== undefined ? { manifestPath: values.manifest } : {}),
   }
 }
 

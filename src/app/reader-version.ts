@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { canonicalJson } from '../domain/canonical.ts'
 import type { ScanOptions } from '../domain/corpus.ts'
 
@@ -47,7 +48,37 @@ export const READER_VERSION = '1'
  * `data/` — so this publishes nothing. Called out here rather than left to be
  * noticed, since "serializes a filesystem path" is the kind of line a reviewer
  * should not have to go looking for.
+ *
+ * `manifest` IS REPLACED, NOT SERIALIZED, and this is not a stylistic choice.
+ * `JSON.stringify(new Set(['a']))` is `{}` — a `Set` has no enumerable own
+ * properties — so passing the options through unchanged would record a
+ * manifest-scoped scan as `{"manifest":{}}`, byte-identical to a full scan
+ * that never had one. `args_json` is provenance: a run whose input was
+ * restricted to 693 pinned files must not be indistinguishable from a run over
+ * all 2,896. Replacing it with a COUNT AND A DIGEST keeps the row comparable
+ * (two scans of the same pinned set still produce identical `args_json`, which
+ * is what `corpus verify` check 8 relies on) while making the restriction
+ * visible.
  */
 export function buildArgsJson(options: ScanOptions): string {
-  return canonicalJson(options)
+  const { manifest, ...rest } = options
+  if (manifest === undefined) return canonicalJson(rest)
+  return canonicalJson({
+    ...rest,
+    manifest: { count: manifest.size, sha256: digestPaths(manifest) },
+  })
+}
+
+/**
+ * A stable digest of a pinned path set.
+ *
+ * Sorted before hashing because a `Set`'s iteration order is insertion order,
+ * and the same pinned set read from a manifest file in a different order would
+ * otherwise digest differently — turning `args_json` into a value that changes
+ * for a reason that is not a change of input.
+ */
+function digestPaths(paths: ReadonlySet<string>): string {
+  return createHash('sha256')
+    .update([...paths].sort().join('\n'))
+    .digest('hex')
 }

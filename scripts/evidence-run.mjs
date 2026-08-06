@@ -51,6 +51,10 @@
  * USAGE
  *   node scripts/evidence-run.mjs --db data/evidence.db [--full] [--source <path>]
  *
+ * Pins the file set before scanning and scans that set twice, so the machine
+ * does NOT have to be idle — see the pin block in `main` for why demanding a
+ * quiet corpus was both unsatisfiable and the wrong measurement.
+ *
  * EXIT CODES mirror the CLI's own vocabulary (`src/domain/errors.ts`) so a
  * caller does not have to learn two:
  *   0  every assertion held; the run is admissible as evidence
@@ -60,7 +64,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -196,10 +200,10 @@ export function assertSnapshots({
 /**
  * A snapshot of every `.jsonl` mtime under `root`, as `path -> mtimeMs`.
  *
- * Separated from the comparison so `corpusIsSettled` can be tested by handing
- * it two synthetic snapshots — the same reason `assertSnapshots` is extracted.
- * A settle check that can only be exercised by racing a real filesystem is a
- * check nobody can prove works.
+ * Separated from the comparison so the pin/re-check pair can be tested by
+ * handing it two synthetic snapshots — the same reason `assertSnapshots` is
+ * extracted. A drift check that can only be exercised by racing a real
+ * filesystem is a check nobody can prove works.
  */
 export function snapshotMtimes(root, walk = defaultWalk) {
   const snapshot = new Map()
@@ -245,25 +249,6 @@ function defaultWalk(root) {
   return found
 }
 
-/**
- * Whether the corpus held still across a short sample.
- *
- * `sleepMs` is a busy wait rather than a timer because this script is
- * synchronous throughout — `execFileSync`, `statSync` — and introducing an
- * async boundary here for two seconds would restructure the whole driver for
- * no gain.
- */
-export function corpusIsSettled(root, sampleMs = 2000, walk = defaultWalk) {
-  const before = snapshotMtimes(root, walk)
-  const until = Date.now() + sampleMs
-  while (Date.now() < until) {
-    /* deliberate busy wait; see doc comment */
-  }
-  const after = snapshotMtimes(root, walk)
-  const changed = compareMtimes(before, after)
-  return { settled: changed.length === 0, changed }
-}
-
 /** Rendering is the caller's job; `assertSnapshots` returns verdicts as data. */
 function render(lines) {
   for (const { verdict, check, detail } of lines) {
@@ -301,13 +286,10 @@ function runCli(args) {
   }
 }
 
-const DEFAULT_SETTLE_MS = 2000
-
 function parseArgs(argv) {
   let db
   let source
   let full = false
-  let settleMs = DEFAULT_SETTLE_MS
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--full') full = true
@@ -317,13 +299,6 @@ function parseArgs(argv) {
     } else if (arg === '--source') {
       source = argv[i + 1]
       i += 1
-    } else if (arg === '--settle-ms') {
-      settleMs = Number(argv[i + 1])
-      i += 1
-      if (!Number.isFinite(settleMs) || settleMs < 0) {
-        process.stderr.write('evidence-run: --settle-ms must be a non-negative number\n')
-        process.exit(EXIT_USAGE)
-      }
     } else {
       process.stderr.write(`evidence-run: unexpected argument ${arg}\n`)
       process.exit(EXIT_USAGE)
@@ -333,7 +308,7 @@ function parseArgs(argv) {
     process.stderr.write('evidence-run: --db is required\n')
     process.exit(EXIT_USAGE)
   }
-  return { db, source, full, settleMs }
+  return { db, source, full }
 }
 
 /**
@@ -342,7 +317,7 @@ function parseArgs(argv) {
  * the checks are only testable when driven with synthetic snapshot pairs.
  */
 function main(argv) {
-  const { db, source, full, settleMs } = parseArgs(argv)
+  const { db, source, full } = parseArgs(argv)
 
   /**
    * A FRESH store is mandatory, not a convenience.
@@ -386,45 +361,35 @@ function main(argv) {
   }
 
   /**
-   * REFUSE TO START IF THE CORPUS IS MOVING.
+   * PIN THE INPUT INSTEAD OF DEMANDING A QUIET MACHINE.
    *
-   * Added after run #2 (2026-08-06) burned a full `--full` scan pair and then
-   * failed criterion 3b because four transcripts across three projects were
-   * appended to mid-run — including the session orchestrating the run itself.
-   * Every drifted field moved consistently with 9 appended user records, so
-   * the instrument was correct and the input was moving; the run was simply
-   * not evidence.
+   * The earlier version of this script refused to start whenever any `.jsonl`
+   * under the corpus root was being written. That was correct about the hazard
+   * and wrong about the remedy: `~/.claude/projects` is written to whenever
+   * Claude Code runs ANYWHERE on the machine, which is continuously, and which
+   * is the entire reason this corpus is worth analysing. A precondition nobody
+   * can satisfy is not a guard — it is a blocker that gets bypassed, and a
+   * bypassed guard is worse than none because it manufactures the belief that
+   * something was checked.
    *
-   * Two samples ~2s apart, because one is not enough: a single mtime scan
-   * cannot distinguish "a session wrote 90 seconds ago and has now stopped"
-   * from "a session is writing right now". Sampling twice and comparing is
-   * what makes the difference observable.
-   *
-   * Checked BEFORE scanning rather than after, because the cost asymmetry is
-   * severe: detecting this up front costs two seconds, detecting it afterwards
-   * costs two full-corpus scans and leaves an operator reading a drift report
-   * that looks like a defect. The prior operator note said "no active Claude
-   * Code session", which reads as "close the one you are in" — the real rule
-   * is no sessions ANYWHERE on the machine, and a person cannot reliably check
-   * that by memory.
+   * It also measured the wrong thing. Criterion 3b asks that "corpus scan run
+   * twice produces identical row counts" — a determinism property of the
+   * SCANNER over a FIXED INPUT. Two scans of different inputs say nothing about
+   * the scanner, which is exactly why run #2's drift was not a defect. So the
+   * input is fixed rather than the world stopped: capture the file set now,
+   * scan that set twice, and report anything that moved as excluded from the
+   * comparison rather than silently dropping it.
    */
-  const corpusRoot = source ?? resolve(homedir(), '.claude', 'projects')
-  // `--settle-ms 0` skips the wait. Tests pass it so the end-to-end cases do
-  // not each pay two seconds; an operator has no reason to, and the default
-  // stands at the value the real check needs.
-  const settleCheck = corpusIsSettled(corpusRoot, settleMs)
-  if (!settleCheck.settled) {
-    process.stderr.write(
-      `evidence-run: the corpus is being written to right now.\n\n` +
-        `${String(settleCheck.changed.length)} file(s) changed during a 2-second sample:\n` +
-        settleCheck.changed.map((path) => `  ${path}\n`).join('') +
-        '\nA scan pair taken over a moving corpus fails criterion 3b for a reason\n' +
-        'that is not a defect. Quit Claude Code in EVERY project — not just this\n' +
-        'one — and re-run. Verify with:\n\n' +
-        "  find ~/.claude/projects -name '*.jsonl' -newermt '-2 minutes' | wc -l\n",
-    )
+  const corpusRoot = source ? resolve(REPO_ROOT, source) : resolve(homedir(), '.claude', 'projects')
+  const pinnedBefore = snapshotMtimes(corpusRoot)
+  if (pinnedBefore.size === 0) {
+    process.stderr.write(`evidence-run: no .jsonl files found under ${corpusRoot}\n`)
     return EXIT_USAGE
   }
+  const manifestPath = resolve(REPO_ROOT, `${db}.manifest`)
+  writeFileSync(manifestPath, [...pinnedBefore.keys()].sort().join('\n'))
+  scanArgs.push('--manifest', manifestPath)
+  process.stdout.write(`pinned ${String(pinnedBefore.size)} files\n\n`)
 
   process.stdout.write('scan 1\n')
   const scan1 = runCli(scanArgs)
@@ -436,6 +401,24 @@ function main(argv) {
   const scan2 = runCli(scanArgs)
   const stats2Raw = runCli(statsArgs)
   const stats2 = parseStats(stats2Raw, '2')
+
+  /**
+   * WHAT MOVED WHILE WE SCANNED — reported, never silently swallowed.
+   *
+   * A pinned file that was appended to between scan 1 and scan 2 is still in
+   * the manifest, so both scans read it — at different lengths. Its identity
+   * is `(path, size, mtime)`, not path alone, precisely so this is visible: a
+   * path-only comparison would call a grown file "the same file" and readmit
+   * the drift invisibly, which is worse than the bug being fixed.
+   *
+   * These files ARE named and counted. A run that quietly excluded them would
+   * report a subset as if it were the whole pinned set — the shape of
+   * `ateam-2y8`, where a partial store read as authoritative.
+   */
+  const pinnedAfter = snapshotMtimes(corpusRoot)
+  const movedDuringRun = compareMtimes(pinnedBefore, pinnedAfter).filter((path) =>
+    pinnedBefore.has(path),
+  )
 
   const { failures, lines, drifted } = assertSnapshots({
     scan1Status: scan1.status,
@@ -449,12 +432,20 @@ function main(argv) {
   process.stdout.write('\nassertions\n')
   render(lines)
 
-  if (drifted.length > 0) {
+  if (movedDuringRun.length > 0) {
     process.stdout.write(
-      '\n  NOTE: the corpus grows while this runs. If the drifted fields are all\n' +
-        '  file/session counts moving UP by a small amount, a live Claude Code\n' +
-        '  session wrote to ~/.claude/projects mid-run. Re-run from a plain\n' +
-        '  terminal with no active session rather than reinterpreting this.\n',
+      `\n  ${String(movedDuringRun.length)} pinned file(s) were written to DURING the run:\n` +
+        movedDuringRun.map((path) => `    ${path}\n`).join('') +
+        '  Both scans read these, at different lengths. If the assertions above\n' +
+        '  passed anyway, the drift landed outside what the counts measure; if\n' +
+        '  they failed, re-run — these files are why.\n',
+    )
+  } else if (drifted.length > 0) {
+    process.stdout.write(
+      '\n  NOTE: no pinned file moved, so this drift is NOT corpus growth. Two\n' +
+        '  scans of an identical input disagreeing is the scanner being\n' +
+        '  nondeterministic, which is a real criterion 3b failure. Do not re-run\n' +
+        '  and hope; this one is a defect.\n',
     )
   }
 

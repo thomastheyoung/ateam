@@ -28,12 +28,64 @@ import { renderStats } from '../app/stats.ts'
 import { READER_VERSION, buildArgsJson } from '../app/reader-version.ts'
 import { RATES_VERSION } from '../domain/tokens.ts'
 import { scanCorpus } from '../corpus/normalize.ts'
+import type { ScanOptions } from '../domain/corpus.ts'
 import { runVerify } from '../app/verify.ts'
 import type { VerifyDeps } from '../app/verify-types.ts'
 import { verifyExitCode } from '../app/verify-exit.ts'
 import { renderVerify } from '../app/verify-render.ts'
+import { isAbsolute } from 'node:path'
 import { listDir, readFileBytes, statFile } from '../corpus/fs.ts'
 import { readStdin } from './stdin.ts'
+
+/**
+ * Reads a `--manifest` file: one absolute path per line, blanks ignored.
+ *
+ * REFUSES AN EMPTY MANIFEST, which is the case worth naming. An empty pinned
+ * set parses zero files and produces a store whose every count is 0 — a
+ * perfectly clean, exit-0, byte-identical-on-rescan scan of nothing. That is
+ * the ideal false PASS: two such scans agree exactly, so criterion 3b would
+ * report determinism over an empty input. A manifest that matched nothing is
+ * far more likely a path-format mistake than an intent, and the failure it
+ * produces is silent in exactly the way `ateam-atn` was.
+ *
+ * Relative paths are rejected for the same reason: `walkCorpus` yields
+ * absolute paths, so a relative entry can never match and would thin the
+ * pinned set without any error — an undercount whose only symptom is a number
+ * nobody can attribute.
+ */
+function readManifest(path: string): ReadonlySet<string> {
+  let contents: string
+  try {
+    contents = readFileBytes(path).toString('utf8')
+  } catch (error) {
+    throw new FatalError('io-failure', `--manifest is not readable: ${path}`, { cause: error })
+  }
+
+  const paths = new Set<string>()
+  const relative: string[] = []
+  for (const line of contents.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    if (!isAbsolute(trimmed)) relative.push(trimmed)
+    else paths.add(trimmed)
+  }
+
+  if (relative.length > 0) {
+    throw new FatalError(
+      'io-failure',
+      `--manifest contains ${String(relative.length)} relative path(s); every entry must be ` +
+        `absolute or it can never match a walked file: ${relative.slice(0, 3).join(', ')}`,
+    )
+  }
+  if (paths.size === 0) {
+    throw new FatalError(
+      'io-failure',
+      `--manifest is empty: ${path}. An empty pinned set parses nothing and rescans ` +
+        `byte-identically, which reads as determinism over an empty corpus.`,
+    )
+  }
+  return paths
+}
 
 export async function runCorpus(argv: readonly string[]): Promise<number> {
   const [subcommand, ...rest] = argv
@@ -67,7 +119,15 @@ export async function runCorpus(argv: readonly string[]): Promise<number> {
   }
 
   if (subcommand === 'scan') {
-    const options = parseScanArgs(cleanArgv) // throws UsageError before any store opens
+    const args = parseScanArgs(cleanArgv) // throws UsageError before any store opens
+    // The manifest is read HERE rather than in `parseScanArgs`, which cannot
+    // reach `node:fs`. An unreadable or empty manifest is exit 1, not exit 2:
+    // the flag was well-formed and the run failed, which is the same boundary
+    // `--source` observes.
+    const options: ScanOptions =
+      args.manifestPath === undefined
+        ? args.options
+        : { ...args.options, manifest: readManifest(args.manifestPath) }
     const store = openStore({ path: dbPath, logger })
     try {
       // `ScanSink` is IngestApi's five methods plus QueryApi.pruneMissingFiles
@@ -85,6 +145,26 @@ export async function runCorpus(argv: readonly string[]): Promise<number> {
         logger,
       }
       const result = await runScan(deps, options)
+      // A MANIFEST THAT MATCHED NOTHING IS A FAILURE, not an empty result.
+      //
+      // `readManifest` rejects a manifest with no entries, but that is only the
+      // shape of this bug that is visible before the walk. A manifest full of
+      // well-formed absolute paths that match no walked file produces the
+      // identical outcome — "N seen, 0 parsed", exit 0, byte-identical on
+      // rescan — and reads as determinism over an empty corpus. That was
+      // reachable in practice: a relative `--source` used to yield relative
+      // walked paths that could never match an absolute manifest entry, which
+      // is why `parseScanArgs` now resolves the root. This check is the
+      // backstop that does not depend on having anticipated the cause.
+      if (options.manifest !== undefined && result.summary.filesParsed === 0) {
+        throw new FatalError(
+          'io-failure',
+          `--manifest pinned ${String(options.manifest.size)} path(s) but none matched a file ` +
+            `under ${options.root}. A pinned scan that parses nothing rescans byte-identically, ` +
+            `which reads as determinism over an empty corpus. Check that the manifest's paths ` +
+            `are under the scanned root.`,
+        )
+      }
       // The one stdout summary line a human doing `corpus scan` sees.
       // `prunedCount`/`unchangedCount` are surfaced here deliberately — both
       // are otherwise return-only (ScanResult's doc comment) and would reach

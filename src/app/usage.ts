@@ -39,11 +39,16 @@ export function usageText(): string {
 export function scanUsage(): string {
   return [
     'usage: ateam corpus scan [--source <path>] [--since <ISO date>] [--full] [--concurrency <n>]',
+    '                         [--manifest <file>]',
     '',
     '  --source        Corpus root. Defaults to ~/.claude/projects.',
     '  --since         Only files modified at or after this ISO date.',
     '  --full          Also parse subagent transcripts (depths 3 and 5).',
     '  --concurrency   Bounded file concurrency. Defaults to 8.',
+    '  --manifest      Parse only the absolute paths listed in this file, one',
+    '                  per line. Every file is still inventoried; this pins',
+    '                  what gets PARSED so two scans read the same input while',
+    '                  the corpus keeps growing.',
   ].join('\n')
 }
 

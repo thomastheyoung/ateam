@@ -885,6 +885,12 @@ function finalizeSummary(acc: SummaryAcc, elapsedMs: number): ScanSummary {
  */
 function shouldParse(file: CorpusFile, opts: ScanOptions): boolean {
   if (file.kind === 'subagent' && !opts.parseSubagents) return false
+  // A pinned manifest (`ScanOptions.manifest`) restricts parsing to a set
+  // captured before the scan started, so two scans read the same input even
+  // while the machine keeps writing to the corpus. Checked BEFORE `since`
+  // because it is a cheaper test and the two are independent — a file must
+  // satisfy both.
+  if (opts.manifest !== undefined && !opts.manifest.has(file.path)) return false
   if (opts.since !== undefined) {
     const sinceMs = Date.parse(opts.since)
     // An unparseable `since` is a caller bug (bad CLI argument), not corpus

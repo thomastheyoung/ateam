@@ -30,14 +30,14 @@ describe('parseScanArgs — --since', () => {
   })
 
   it('accepts a valid ISO date', () => {
-    const options = parseScanArgs(['--since', '2026-08-01'])
+    const options = parseScanArgs(['--since', '2026-08-01']).options
     expect(options.since).toBe('2026-08-01')
   })
 
   it('omits the `since` key entirely when not given', () => {
     // toBeUndefined() would also pass for `{ since: undefined }`, which is
     // exactly the construction exactOptionalPropertyTypes exists to forbid.
-    const options = parseScanArgs([])
+    const options = parseScanArgs([]).options
     expect('since' in options).toBe(false)
   })
 })
@@ -54,24 +54,24 @@ describe('parseScanArgs — --source', () => {
   it('defaults to a path ending in .claude/projects', () => {
     // tests/setup.ts redirects HOME to a sandbox, so assert on shape, never
     // a literal path.
-    const options = parseScanArgs([])
+    const options = parseScanArgs([]).options
     expect(options.root.endsWith('.claude/projects')).toBe(true)
   })
 
   it('uses an explicit --source verbatim', () => {
-    const options = parseScanArgs(['--source', '/x/y'])
+    const options = parseScanArgs(['--source', '/x/y']).options
     expect(options.root).toBe('/x/y')
   })
 })
 
 describe('parseScanArgs — --full', () => {
   it('sets parseSubagents true when given', () => {
-    const options = parseScanArgs(['--full'])
+    const options = parseScanArgs(['--full']).options
     expect(options.parseSubagents).toBe(true)
   })
 
   it('defaults parseSubagents to false', () => {
-    const options = parseScanArgs([])
+    const options = parseScanArgs([]).options
     expect(options.parseSubagents).toBe(false)
   })
 })
@@ -94,12 +94,12 @@ describe('parseScanArgs — --concurrency', () => {
   })
 
   it('accepts a valid positive integer', () => {
-    const options = parseScanArgs(['--concurrency', '4'])
+    const options = parseScanArgs(['--concurrency', '4']).options
     expect(options.concurrency).toBe(4)
   })
 
   it('defaults to DEFAULT_CONCURRENCY when omitted', () => {
-    const options = parseScanArgs([])
+    const options = parseScanArgs([]).options
     expect(options.concurrency).toBe(DEFAULT_CONCURRENCY)
   })
 })
@@ -383,6 +383,10 @@ describe('parseCliFlags', () => {
       source: '/x/y',
       since: '2026-08-01',
       concurrency: '4',
+      // Well-formed as a FLAG, which is all `parseScanArgs` checks — the
+      // manifest's contents are read by `src/cli/corpus.ts`, so a nonexistent
+      // path here is exit 1 territory, not exit 2, and correctly does not throw.
+      manifest: '/tmp/pinned.txt',
       'stats-json': '/tmp/stats-a.json',
       'snapshot-b': '/tmp/stats-b.json',
     }

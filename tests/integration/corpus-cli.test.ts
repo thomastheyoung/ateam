@@ -1807,3 +1807,126 @@ describe('corpus verify / label interplay: label sample under a --full corpus-CL
   // --full-through-parseScanArgs-through-store.ingest composition is checked
   // against the depth1Only bound together, in one run.
 })
+
+describe('corpus CLI wiring: --manifest pins the parsed set (ateam-i60)', () => {
+  /**
+   * The point of the manifest: two scans read the SAME input even though the
+   * corpus grew between them. This is criterion 3b's actual claim — "corpus
+   * scan run twice produces identical row counts" is a determinism property of
+   * the scanner over a fixed input, and on a machine in use the corpus is not
+   * fixed. Evidence run #2 (2026-08-06) failed 3b for exactly this reason with
+   * no defect present.
+   */
+  it('gives identical row counts across two scans even when a new file appears between them', async () => {
+    const { root, names } = buildFlatFixtureRoot()
+    const dbPath = makeTempDbPath()
+
+    // Pin what exists now. Absolute paths, matching what walkCorpus yields.
+    const pinned = new Set(names.map((name) => join(root, 'proj', name)))
+    const options = baseOpts(root, { manifest: pinned })
+
+    const store1 = openStore({ path: dbPath })
+    let first
+    try {
+      await runScan(depsFor(store1, options), options)
+      first = store1.query.corpusStats()
+    } finally {
+      store1.close()
+    }
+
+    // The corpus grows — a live session writing a new transcript, which is
+    // what actually happened during evidence run #2.
+    writeTempFileIn(root, 'proj/newly-arrived.jsonl', readFixture('corpus', names[0]!))
+
+    const store2 = openStore({ path: dbPath })
+    let second
+    try {
+      await runScan(depsFor(store2, options), options)
+      second = store2.query.corpusStats()
+    } finally {
+      store2.close()
+    }
+
+    // filesSeen MOVES — the new file is inventoried, because criterion 1
+    // compares that against an independent `find` which sees everything. The
+    // manifest gates PARSING, not discovery, and conflating the two would
+    // break criterion 1 to fix criterion 3b.
+    expect(second.filesSeen).toBe(first.filesSeen + 1)
+
+    // Everything derived from PARSED content holds still. This is the property
+    // the whole feature exists for.
+    expect(second.filesParsed).toBe(first.filesParsed)
+    expect(second.totalUserRecords).toBe(first.totalUserRecords)
+    expect(second.humanPrompts).toBe(first.humanPrompts)
+    expect(second.sessions).toBe(first.sessions)
+    expect(second.branchStats).toEqual(first.branchStats)
+    expect(second.byModel).toEqual(first.byModel)
+  })
+
+  it('parses only the pinned subset, not everything walked', async () => {
+    const { root, names } = buildFlatFixtureRoot()
+    const store = openStore({ path: makeTempDbPath() })
+    try {
+      const pinned = new Set([join(root, 'proj', names[0]!)])
+      const options = baseOpts(root, { manifest: pinned })
+      const result = await runScan(depsFor(store, options), options)
+
+      expect(result.summary.filesSeen).toBe(names.length)
+      expect(result.summary.filesParsed).toBe(1)
+    } finally {
+      store.close()
+    }
+  })
+
+  /**
+   * A pinned set that matches nothing produces "N seen, 0 parsed", exit 0, and
+   * a byte-identical rescan — determinism over an empty corpus, which is the
+   * ideal false PASS. This asserts the scan-level fact the CLI's guard fires
+   * on; the guard itself lives in `src/cli/corpus.ts`, which is excluded from
+   * coverage by design.
+   */
+  it('parses nothing when the manifest matches no walked file — the case the CLI must refuse', async () => {
+    const { root } = buildFlatFixtureRoot()
+    const store = openStore({ path: makeTempDbPath() })
+    try {
+      const options = baseOpts(root, { manifest: new Set(['/nowhere/absent.jsonl']) })
+      const result = await runScan(depsFor(store, options), options)
+
+      expect(result.summary.filesSeen).toBeGreaterThan(0)
+      expect(result.summary.filesParsed).toBe(0)
+    } finally {
+      store.close()
+    }
+  })
+
+  /**
+   * `args_json` is provenance. A Set has no enumerable own properties, so
+   * `JSON.stringify(new Set(['a']))` is `{}` — passing options through
+   * unchanged would record a scan restricted to a pinned subset as
+   * byte-identical to a full scan that never had one.
+   */
+  it('records the manifest in args_json as a count and digest, never as an empty object', () => {
+    const withManifest = buildArgsJson(
+      baseOpts('/r', { manifest: new Set(['/r/a.jsonl', '/r/b.jsonl']) }),
+    )
+    const without = buildArgsJson(baseOpts('/r'))
+
+    expect(withManifest).not.toBe(without)
+    expect(withManifest).not.toContain('"manifest":{}')
+    expect(withManifest).toContain('"count":2')
+  })
+
+  it('digests a pinned set independently of its iteration order', () => {
+    const forward = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/b']) }))
+    const reverse = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/b', '/r/a']) }))
+
+    expect(forward).toBe(reverse)
+  })
+
+  it('distinguishes two different pinned sets of the same size', () => {
+    const setA = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/b']) }))
+    const setB = buildArgsJson(baseOpts('/r', { manifest: new Set(['/r/a', '/r/c']) }))
+
+    expect(setA).not.toBe(setB)
+  })
+})

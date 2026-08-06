@@ -243,6 +243,30 @@ export interface ScanOptions {
   readonly parseSubagents: boolean
   /** Bounded file concurrency. 8 measured as the point of diminishing returns. */
   readonly concurrency: number
+  /**
+   * Parse only files in this pinned set — absolute paths. Undefined means
+   * "every file the walk finds", which is the normal scan.
+   *
+   * WHY A SET OF PATHS AND NOT AN MTIME CUTOFF. Criterion 3b asks that "corpus
+   * scan run twice produces identical row counts", which is a determinism
+   * property of the scanner over a FIXED INPUT. On a machine in use, the
+   * corpus is not fixed: `~/.claude/projects` is written to whenever Claude
+   * Code runs anywhere, so two scans minutes apart read different inputs and
+   * their disagreement says nothing about the scanner. Pinning the input is
+   * what makes the property testable; demanding the machine go quiet is a
+   * precondition nobody can satisfy.
+   *
+   * An `--until` mtime cutoff was rejected for this: it drops a live file
+   * ENTIRELY, including the months of history written before the cutoff. The
+   * most-used projects are the likeliest to be live, so the corpus would be
+   * biased away from exactly the projects that matter most — the same shape of
+   * bias that voided label set 1 (`ateam-bk8`).
+   *
+   * INVENTORY IS UNAFFECTED. Every file the walk finds is still inventoried
+   * and counted in `filesSeen`, because criterion 1 compares that against an
+   * independent `find` which sees everything. This gates PARSING only.
+   */
+  readonly manifest?: ReadonlySet<string>
 }
 
 export const DEFAULT_CONCURRENCY = 8

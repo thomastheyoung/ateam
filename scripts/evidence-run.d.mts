@@ -65,18 +65,14 @@ export type CorpusWalk = (root: string) => readonly string[]
 
 export function snapshotMtimes(root: string, walk?: CorpusWalk): Map<string, number>
 
-/** Paths present in exactly one snapshot, or whose mtime moved. */
-export function compareMtimes(before: MtimeSnapshot, after: MtimeSnapshot): string[]
-
 /**
- * Whether the corpus held still across a short sample.
+ * Paths present in exactly one snapshot, or whose mtime moved — i.e. what
+ * changed between the pin and the post-scan re-check.
  *
  * A scan pair taken over a moving corpus fails criterion 3b for a reason that
  * is not a defect — evidence run #2 (2026-08-06) burned two full-corpus scans
- * proving it. Checked before scanning, where it costs seconds.
+ * proving it. The remedy is to PIN the input (`--manifest`) and report what
+ * moved, not to demand an idle machine: `~/.claude/projects` is written to
+ * whenever Claude Code runs anywhere, so "hold still" is unsatisfiable.
  */
-export function corpusIsSettled(
-  root: string,
-  sampleMs?: number,
-  walk?: CorpusWalk,
-): { readonly settled: boolean; readonly changed: readonly string[] }
+export function compareMtimes(before: MtimeSnapshot, after: MtimeSnapshot): string[]
