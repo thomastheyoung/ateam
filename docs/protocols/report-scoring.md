@@ -43,7 +43,7 @@ Style categories render as **measured proxies only** — median prompt length, i
 
 ### 1. Blind pass
 
-`report first-run --blind` renders statements and quantities with **evidence withheld**. Score every claim cold.
+`report first-run --blind` renders statements and quantities with **evidence withheld** — and also without `falsifiedBy` or `counterCount`, per amendment 2. Score every claim cold.
 
 This separates two questions that are easy to conflate: _do I recognise this as true about myself_ (the product moment) and _does the evidence actually support it_ (extraction correctness). A horoscope passes precisely when the two are answered together.
 
@@ -123,3 +123,19 @@ Changes to this protocol after its 2026-08-03 commit. Each one records what chan
 **Unchanged.** H3 (`ateam-10r`) still requires the full decoy manifest, and the void rule stands: if a perturbed-count decoy is marked "true", the gate result is void regardless of percentage. Criterion 6's actual gate is scored once, at H3, with the instrument check intact.
 
 **Ordering.** Committed before `ateam-3a1` (the `standing-preferences` extractor) lands and therefore before any claim has been rendered or scored. The measurement this affects has not been taken.
+
+### Amendment 2 — the blind pass also withholds `falsifiedBy` and `counterCount` (2026-08-06)
+
+**What changed.** "Renders statements and quantities with evidence withheld" named only the evidence refs. The blind pass now withholds three things: the evidence refs, `falsifiedBy`, and `counterCount`. It shows the statement, the quantity with its denominator, and the span.
+
+**Why.** The blind pass has to be able to return **unfalsifiable**, and the ≤15% ceiling on that verdict is what makes the ≥70% floor mean anything. `falsifiedBy` is the field that makes a claim _look_ falsifiable — it is the extractor's own argument that the claim could be refuted, which is the judgement the reader is being asked to make unaided. Printing it beside the claim pre-answers the question the pass exists to ask.
+
+`counterCount` withheld for the narrower reason that it is a statement about what the corpus contains — "we looked for contradicting instances and found N" — and so is evidence in the sense that matters here, even though it renders as a bare number rather than a quote.
+
+Both are shown in the open pass, where adjudicating a claim against the evidence is the job.
+
+**What this does not change.** The verdict definitions, the 70/15 gate, and the open pass are untouched. This narrows what the blind renderer prints; it does not alter what any verdict means.
+
+**A note on scope.** This is a definitional change to the instrument, not a threshold change, and it is recorded here for the same reason a threshold change would be: the standing rule's protection comes from the change being visible in `git log` at a point that predates the measurement, and that protection does not distinguish between the two kinds.
+
+**Ordering.** Committed before `ateam-x7i` (the renderer that implements `--blind`) lands, and therefore before any report has been rendered blind or scored. The measurement this affects has not been taken.
